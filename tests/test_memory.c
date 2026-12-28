@@ -138,6 +138,42 @@ int main(void)
     EXPECT(vgk_memory_alloc_pages(16U, 1U, &first_allocation) ==
            VGK_MEMORY_NO_MEMORY);
 
+    /*
+     * A dynamically grown 672-page page-table pool must remain entirely
+     * reserved from the kernel allocator, not just its initial 64 pages.
+     */
+    boot_info.flags = 0;
+    boot_info.acpi_rsdp_address = 0;
+    memory_map[2].length = UINT64_C(672) * PAGE;
+    memory_map[3].base = UINT64_C(0x3B0000);
+    memory_map[3].length = UINT64_C(0x13000);
+    boot_info.page_table_pool_base = UINT64_C(0x110000);
+    boot_info.page_table_pool_pages = 672U;
+    boot_info.kernel_physical_base = UINT64_C(0x3C1000);
+    boot_info.kernel_size = PAGE;
+    boot_info.kernel_entry = UINT64_C(0x3C1000);
+    boot_info.kernel_segments[0].physical_base = UINT64_C(0x3C1000);
+    boot_info.kernel_segments[0].memory_size = PAGE;
+
+    EXPECT(vgk_boot_info_is_valid(&boot_info));
+    EXPECT(vgk_memory_init(&boot_info) == VGK_MEMORY_OK);
+    EXPECT(vgk_memory_get_stats(&stats) == VGK_MEMORY_OK);
+    EXPECT(stats.total_pages == 33U);
+    EXPECT(stats.free_pages == 33U);
+    first_allocation = UINT64_MAX;
+    EXPECT(vgk_memory_alloc_pages(34U, 1U, &first_allocation) ==
+           VGK_MEMORY_NO_MEMORY);
+    EXPECT(first_allocation == 0U);
+    EXPECT(vgk_memory_alloc_pages(1U, 1U, &first_allocation) ==
+           VGK_MEMORY_OK);
+    EXPECT(first_allocation == UINT64_C(0x101000));
+    EXPECT(vgk_memory_free_pages(first_allocation, 1U) == VGK_MEMORY_OK);
+
+    /* A pool extending one page beyond its LoaderData descriptor is invalid. */
+    memory_map[2].length -= PAGE;
+    EXPECT(vgk_memory_init(&boot_info) == VGK_MEMORY_BAD_MAP);
+    memory_map[2].length += PAGE;
+
     puts("OK: allocator stron pamieci – zakresy, wyrownanie, scalanie i ochrona przed podwojnym zwolnieniem.");
     return 0;
 }

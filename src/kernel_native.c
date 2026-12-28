@@ -1127,6 +1127,9 @@ void vgk_kernel_main(const VGK_BOOT_INFO *boot_info)
             __asm__ volatile ("cli; hlt");
         }
     }
+    serial_write("VGK: pula tablic stron liczba stron = ");
+    serial_write_hex(boot_info->page_table_pool_pages);
+    serial_write("\r\n");
     serial_write("VGK: pula tablic stron jest dostepna, wyzerowana i zarezerwowana.\r\n");
     if (cpu_features_valid) {
         VGK_PAGE_TABLES inactive_tables;
