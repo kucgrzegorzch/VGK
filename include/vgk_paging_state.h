@@ -59,7 +59,7 @@ VGK_PAGING_STATE_RESULT vgk_paging_state_decode(
  */
 VGK_PAGING_STATE_RESULT vgk_paging_state_capture(VGK_PAGING_STATE *state);
 
-/* The current page-table builder supports four-level paging only. */
+/* The builder requires active paging, four-level mode, and enabled NX. */
 int vgk_paging_state_allows_four_level_builder(const VGK_PAGING_STATE *state);
 
 #endif
