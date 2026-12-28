@@ -249,6 +249,34 @@ int main(void)
               UINT64_C(0xFEE00000), 4096U) == VGK_PAGING_UNSUPPORTED);
     free(pool);
 
+    /* Builder and capacity calculator must agree across a PML4 boundary. */
+    CHECK(posix_memalign(&pool, 4096U, 7U * 4096U) == 0);
+    CHECK(vgk_paging_init(&t, pool, 7U, 48U, 1U) == VGK_PAGING_OK);
+    {
+        const uint64_t boundary = UINT64_C(0x0000008000000000);
+        const VGK_PAGING_VIRTUAL_RANGE crossing = {
+            boundary - 4096U, 8192U
+        };
+        VGK_PAGING_REQUIREMENTS requirements;
+        CHECK(vgk_paging_requirements_calculate(
+                  &crossing, 1U, &requirements) ==
+              VGK_PAGING_REQUIREMENTS_OK);
+        CHECK(requirements.pml4_pages == 1U);
+        CHECK(requirements.pdpt_pages == 2U);
+        CHECK(requirements.pd_pages == 2U);
+        CHECK(requirements.pt_pages == 2U);
+        CHECK(requirements.total_pages == 7U);
+        CHECK(vgk_paging_map_range(
+                  &t, crossing.virtual_address, UINT64_C(0x900000),
+                  crossing.length, VGK_PAGE_EXEC) == VGK_PAGING_OK);
+        CHECK(t.used_pages == requirements.total_pages);
+        CHECK(walk(&t, boundary - 4096U) != 0);
+        CHECK((*walk(&t, boundary - 4096U) & 1U) != 0U);
+        CHECK(walk(&t, boundary) != 0);
+        CHECK((*walk(&t, boundary) & 1U) != 0U);
+    }
+    free(pool);
+
     puts("OK: tablice stron – uprawnienia, NX, W^X, granice i brak pamięci.");
     return 0;
 }
