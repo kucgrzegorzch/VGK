@@ -33,6 +33,7 @@ int main(void)
     EXPECT(state.five_level_paging_active == 0U);
     EXPECT(state.root_physical == UINT64_C(0x12345000));
     EXPECT(state.current_pcid == 0U);
+    EXPECT(vgk_paging_state_allows_four_level_builder(&state) == 1);
     EXPECT(state.invpcid_supported == 1U);
     EXPECT(state.smep_supported == 1U && state.smap_supported == 1U);
     EXPECT(state.smep_enabled == 0U && state.smap_enabled == 0U);
@@ -58,6 +59,12 @@ int main(void)
         VGK_PAGING_STATE_OK);
     EXPECT(state.la57_supported == 1U);
     EXPECT(state.five_level_paging_active == 1U);
+    EXPECT(vgk_paging_state_allows_four_level_builder(&state) == 0);
+    {
+        VGK_PAGING_STATE invalid_state = {0};
+        EXPECT(vgk_paging_state_allows_four_level_builder(&invalid_state) == 0);
+        EXPECT(vgk_paging_state_allows_four_level_builder(0) == 0);
+    }
 
     /* PCIDE cannot be active if CPUID does not advertise PCID. */
     EXPECT(vgk_paging_state_decode(
