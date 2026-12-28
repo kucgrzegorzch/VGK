@@ -125,7 +125,11 @@ if not any((flags & 7) == 4 for _, _, flags in loads):
 defined_names = {
     line.split()[-1] for line in nm_output.splitlines() if line.split()
 }
-for symbol in ("vgk_apic_build_mmio_plan", "vgk_apic_prepare_mmio_mappings"):
+for symbol in (
+    "vgk_apic_build_mmio_plan",
+    "vgk_apic_prepare_mmio_mappings",
+    "vgk_paging_state_capture",
+):
     if symbol not in defined_names:
         raise SystemExit(f"FAIL: native kernel is missing APIC preparation symbol: {symbol}")
 
@@ -145,4 +149,4 @@ for line in disassembly.splitlines():
         )
 
 
-print(f"OK: native VGK ELF64 x86-64; entry=0x{entry:x}; PT_LOAD={len(loads)}; RX/R/RW separated; APIC planning linked; LGDT/LTR/LIDT/WRMSR/STI/INVLPG/INVPCID and CR0/CR3/CR4 writes absent")
+print(f"OK: native VGK ELF64 x86-64; entry=0x{entry:x}; PT_LOAD={len(loads)}; RX/R/RW separated; APIC planning and read-only paging-state capture linked; LGDT/LTR/LIDT/WRMSR/STI/INVLPG/INVPCID and CR0/CR3/CR4 writes absent")
