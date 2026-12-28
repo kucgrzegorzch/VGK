@@ -119,7 +119,7 @@ VGK_PAGING_STATE_RESULT vgk_paging_state_capture(VGK_PAGING_STATE *state)
 {
     uint64_t cr0, cr3, cr4, efer;
     uint32_t max_basic, max_extended, address_size = 0U, extended_edx = 0U;
-    uint32_t leaf1_ecx = 0U, leaf7_ebx = 0U, leaf7_ecx = 0U;
+    uint32_t leaf1_ecx = 0U, leaf7_ebx = 0U;
     uint8_t physical_bits;
     uint32_t low, high;
 
@@ -142,14 +142,14 @@ VGK_PAGING_STATE_RESULT vgk_paging_state_capture(VGK_PAGING_STATE *state)
     if (max_basic >= 1U)
         vgk_paging_state_cpuid(1U, 0U, 0, 0, &leaf1_ecx, 0);
     if (max_basic >= 7U)
-        vgk_paging_state_cpuid(7U, 0U, 0, &leaf7_ebx, &leaf7_ecx, 0);
+        vgk_paging_state_cpuid(7U, 0U, 0, &leaf7_ebx, 0, 0);
 
     return vgk_paging_state_decode(
         cr0, cr3, cr4, efer, physical_bits,
         (uint8_t)((extended_edx & CPUID_NX) != 0U),
         (uint8_t)((leaf1_ecx & CPUID_PCID) != 0U),
         (uint8_t)((leaf7_ebx & CPUID_INVPCID) != 0U),
-        (uint8_t)((leaf7_ecx & CPUID_LA57) != 0U),
+        (uint8_t)((leaf7_ebx & CPUID_LA57) != 0U),
         (uint8_t)((leaf7_ebx & CPUID_SMEP) != 0U),
         (uint8_t)((leaf7_ebx & CPUID_SMAP) != 0U),
         state);
