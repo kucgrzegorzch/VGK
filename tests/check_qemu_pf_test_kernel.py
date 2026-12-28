@@ -26,7 +26,7 @@ for instruction in ("lgdt", "ltr", "lidt"):
 
 # In AT&T syntax the destination is the final operand. Reading CR3
 # (mov %cr3,%rax) is allowed; loading a new root (mov %rax,%cr3) is not.
-cr3_write = re.compile(r"\\bmov[a-z]*\\s+[^,]+,\\s*%cr3(?:\\b|$)")
+cr3_write = re.compile(r"\bmov[a-z]*\s+[^,]+,\s*%cr3(?:\b|$)")
 if any(cr3_write.search(line) for line in disassembly.splitlines()):
     raise SystemExit("FAIL: QEMU page-fault test must not activate a new CR3")
 
