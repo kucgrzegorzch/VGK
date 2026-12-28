@@ -90,7 +90,7 @@ static void serial_write_hex(uint64_t value)
  * transition. This is diagnostic only: the capture routine reads control
  * registers and EFER but never changes them or invalidates TLB entries.
  */
-static void report_firmware_paging_state(void)
+static int report_firmware_paging_state(void)
 {
     VGK_PAGING_STATE state;
     VGK_PAGING_STATE_RESULT result = vgk_paging_state_capture(&state);
@@ -99,7 +99,7 @@ static void report_firmware_paging_state(void)
         serial_write("VGK: nie udalo sie odczytac stanu stronicowania, kod = ");
         serial_write_hex((uint64_t)result);
         serial_write("\r\n");
-        return;
+        return 0;
     }
 
     serial_write("VGK: stan stronicowania firmware CR0=");
@@ -126,6 +126,11 @@ static void report_firmware_paging_state(void)
     serial_write(state.write_protect_enabled != 0U ? "ON" : "OFF");
     serial_write("\r\n");
     serial_write("VGK: odczyt stanu stronicowania zakonczony; rejestry nie zostaly zmienione.\r\n");
+    if (!vgk_paging_state_allows_four_level_builder(&state)) {
+        serial_write("VGK: LA57 jest aktywne; czteropoziomowy budowniczy tablic stron zostaje zablokowany.\r\n");
+        return 0;
+    }
+    return 1;
 }
 
 typedef struct {
@@ -960,6 +965,7 @@ void vgk_kernel_main(const VGK_BOOT_INFO *boot_info)
     VGK_CPU_FEATURES cpu_features;
     VGK_APIC_BOOT_CONTEXT apic_context;
     int cpu_features_valid;
+    int four_level_paging_compatible;
 
     apic_context.rsdp_length = 0U;
     apic_context.range_count = 0U;
@@ -976,7 +982,7 @@ void vgk_kernel_main(const VGK_BOOT_INFO *boot_info)
     }
 
     serial_write("VGK: protokol startowy poprawny.\r\n");
-    report_firmware_paging_state();
+    four_level_paging_compatible = report_firmware_paging_state();
 
     {
         uint64_t ist_tops[7];
@@ -1131,7 +1137,7 @@ void vgk_kernel_main(const VGK_BOOT_INFO *boot_info)
     serial_write_hex(boot_info->page_table_pool_pages);
     serial_write("\r\n");
     serial_write("VGK: pula tablic stron jest dostepna, wyzerowana i zarezerwowana.\r\n");
-    if (cpu_features_valid) {
+    if (cpu_features_valid && four_level_paging_compatible) {
         VGK_PAGE_TABLES inactive_tables;
         if (!build_inactive_page_tables(
                 boot_info, &cpu_features, &apic_context,
@@ -1143,6 +1149,8 @@ void vgk_kernel_main(const VGK_BOOT_INFO *boot_info)
         }
         serial_write("VGK: nieaktywne mapowania jadra, stosu, danych startowych i puli sa gotowe.\r\n");
         /* Deliberately do not load CR3 or change CPU protection registers. */
+    } else if (!four_level_paging_compatible) {
+        serial_write("VGK: pomijam budowanie mapowan stron; stan firmware jest niezgodny z czteropoziomowym budowniczym.\r\n");
     } else {
         serial_write("VGK: pomijam budowanie mapowan ochronnych; brak potwierdzonego NX.\r\n");
     }
