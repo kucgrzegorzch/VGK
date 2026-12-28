@@ -169,6 +169,7 @@ jobs:
           cat build/qemu-paging-state-serial.log
           grep -aF "VGK: QEMU PAGING STATE CAPTURE PASS" build/qemu-paging-state-serial.log
           grep -aF "VGK: QEMU PAGING STATE READ-ONLY STABILITY PASS" build/qemu-paging-state-serial.log
+          grep -aF "VGK: pula tablic stron liczba stron = 0x80" build/qemu-paging-state-serial.log
           if grep -aF "VGK: QEMU PAGING STATE CAPTURE FAIL" build/qemu-paging-state-serial.log; then
             echo "FAIL: read-only paging-state capture failed"
             exit 1
