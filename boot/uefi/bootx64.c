@@ -536,6 +536,7 @@ static EFI_STATUS start_verified_kernel(
     uint32_t descriptor_version = 0;
     size_t normalized_count = 0;
     size_t pci_device_count = 0;
+    VGK_CPU_FEATURES map_cpu_features;
     EFI_STATUS status;
 
     if (services == 0 || services->allocate_pages == 0 ||
@@ -700,9 +701,11 @@ static EFI_STATUS start_verified_kernel(
         if (EFI_ERROR(status) ||
             memory_map_size > sizeof(firmware_memory_map) ||
             descriptor_size > SIZE_MAX ||
+            vgk_cpu_detect_features(&map_cpu_features) != VGK_CPU_OK ||
             vgk_uefi_normalize_memory_map(
                 firmware_memory_map, (size_t)memory_map_size,
                 (size_t)descriptor_size, descriptor_version,
+                map_cpu_features.physical_address_bits,
                 vgk_memory_map, VGK_MEMORY_MAP_ENTRY_CAPACITY,
                 &normalized_count) != 0) {
             if (exit_boot_services_started)
