@@ -127,7 +127,11 @@ static int report_firmware_paging_state(void)
     serial_write("\r\n");
     serial_write("VGK: odczyt stanu stronicowania zakonczony; rejestry nie zostaly zmienione.\r\n");
     if (!vgk_paging_state_allows_four_level_builder(&state)) {
-        serial_write("VGK: LA57 jest aktywne; czteropoziomowy budowniczy tablic stron zostaje zablokowany.\r\n");
+        if (state.five_level_paging_active != 0U) {
+            serial_write("VGK: LA57 jest aktywne; czteropoziomowy budowniczy tablic stron zostaje zablokowany.\r\n");
+        } else {
+            serial_write("VGK: NXE nie jest aktywne; budowniczy stron z wpisami NX zostaje zablokowany.\r\n");
+        }
         return 0;
     }
     return 1;
