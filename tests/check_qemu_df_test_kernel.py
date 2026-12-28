@@ -26,7 +26,7 @@ for instruction in ("lgdt", "ltr", "lidt"):
         raise SystemExit(f"FAIL: test image is missing {instruction}")
 # AT&T syntax: destination is the final operand. Permit CR3 reads,
 # reject only instructions that load a new CR3 value.
-cr3_write = re.compile(r"\\bmov[a-z]*\\s+[^,]+,\\s*%cr3(?:\\b|$)")
+cr3_write = re.compile(r"\bmov[a-z]*\s+[^,]+,\s*%cr3(?:\b|$)")
 if any(cr3_write.search(line) for line in disassembly.splitlines()):
     raise SystemExit("FAIL: double-fault test must not activate a new CR3")
 
@@ -45,8 +45,8 @@ for line in sized_symbols.splitlines():
     if len(fields) >= 4:
         symbol_sizes[fields[3]] = (int(fields[1], 16), fields[2])
 
-if symbol_sizes.get("vgk_kernel_idt") != (4096, "b") or \
-   symbol_sizes.get("vgk_kernel_idtr", (None, None))[0] != 10:
+if (symbol_sizes.get("vgk_kernel_idt") != (4096, "b") or
+        symbol_sizes.get("vgk_kernel_idtr", (None, None))[0] != 10):
     raise SystemExit("FAIL: #DF image must contain a 4096-byte full IDT and 10-byte IDTR")
 required = (
     "vgk_kernel_entry", "vgk_exception_stub_14", "vgk_exception_stub_8",
