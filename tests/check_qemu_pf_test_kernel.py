@@ -45,8 +45,8 @@ for line in sized_symbols.splitlines():
     if len(fields) >= 4:
         symbol_sizes[fields[3]] = (int(fields[1], 16), fields[2])
 
-if symbol_sizes.get("vgk_kernel_idt") != (4096, "b") or \\
-   symbol_sizes.get("vgk_kernel_idtr", (None, None))[0] != 10:
+if (symbol_sizes.get("vgk_kernel_idt") != (4096, "b") or
+        symbol_sizes.get("vgk_kernel_idtr", (None, None))[0] != 10):
     raise SystemExit("FAIL: QEMU image must contain a 4096-byte full IDT and 10-byte IDTR")
 for symbol in ("vgk_kernel_entry", "vgk_exception_stub_14",
                "vgk_exception_fatal_entry", "vgk_exception_stub_table",
