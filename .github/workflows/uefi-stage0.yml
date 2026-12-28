@@ -131,6 +131,7 @@ jobs:
           grep -aF "VGK: przygotowano pelna IDT 256 wektorow; 32 wyjatki i 224 stuby awaryjne; LIDT nie wykonano." build/qemu-serial.log
           grep -aF "VGK: IDTR pelnej tablicy przygotowany (limit=4095); LIDT nie wykonano." build/qemu-serial.log
           grep -aF "VGK: protokol startowy poprawny." build/qemu-serial.log
+          grep -aF "VGK: odczyt stanu stronicowania zakonczony; rejestry nie zostaly zmienione." build/qemu-serial.log
           grep -aF "VGK: otrzymano inwentarz urzadzen PCI z UEFI." build/qemu-serial.log
           grep -aF "VGK: procesor obsluguje NX;" build/qemu-serial.log
           grep -aF "VGK: pula tablic stron jest dostepna, wyzerowana i zarezerwowana." build/qemu-serial.log

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import re
 import struct
 import subprocess
 import sys
@@ -22,7 +23,11 @@ disassembly = subprocess.run(
 for instruction in ("lgdt", "ltr", "lidt"):
     if instruction not in disassembly:
         raise SystemExit(f"FAIL: QEMU test image is missing {instruction}")
-if any("mov" in line and "%cr3" in line for line in disassembly.splitlines()):
+
+# In AT&T syntax the destination is the final operand. Reading CR3
+# (mov %cr3,%rax) is allowed; loading a new root (mov %rax,%cr3) is not.
+cr3_write = re.compile(r"\bmov[a-z]*\s+[^,]+,\s*%cr3(?:\b|$)")
+if any(cr3_write.search(line) for line in disassembly.splitlines()):
     raise SystemExit("FAIL: QEMU page-fault test must not activate a new CR3")
 
 symbols = subprocess.run(
@@ -40,8 +45,8 @@ for line in sized_symbols.splitlines():
     if len(fields) >= 4:
         symbol_sizes[fields[3]] = (int(fields[1], 16), fields[2])
 
-if symbol_sizes.get("vgk_kernel_idt") != (4096, "b") or \
-   symbol_sizes.get("vgk_kernel_idtr", (None, None))[0] != 10:
+if (symbol_sizes.get("vgk_kernel_idt") != (4096, "b") or
+        symbol_sizes.get("vgk_kernel_idtr", (None, None))[0] != 10):
     raise SystemExit("FAIL: QEMU image must contain a 4096-byte full IDT and 10-byte IDTR")
 for symbol in ("vgk_kernel_entry", "vgk_exception_stub_14",
                "vgk_exception_fatal_entry", "vgk_exception_stub_table",

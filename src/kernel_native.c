@@ -11,9 +11,7 @@
 #include "vgk_interrupts.h"
 #include "vgk_idtr.h"
 #include "vgk_exception.h"
-#ifdef VGK_QEMU_PAGING_STATE_TEST
 #include "vgk_paging_state.h"
-#endif
 
 #define COM1_PORT 0x3F8U
 #define VGK_X86_64_LOW_CANONICAL_LIMIT (UINT64_C(1) << 47)
@@ -85,6 +83,49 @@ static void serial_write_hex(uint64_t value)
     serial_write("0x");
     while (count != 0U)
         serial_write_char(buffer[--count]);
+}
+
+/*
+ * Record the firmware-inherited paging state before VGK considers any future
+ * transition. This is diagnostic only: the capture routine reads control
+ * registers and EFER but never changes them or invalidates TLB entries.
+ */
+static void report_firmware_paging_state(void)
+{
+    VGK_PAGING_STATE state;
+    VGK_PAGING_STATE_RESULT result = vgk_paging_state_capture(&state);
+
+    if (result != VGK_PAGING_STATE_OK) {
+        serial_write("VGK: nie udalo sie odczytac stanu stronicowania, kod = ");
+        serial_write_hex((uint64_t)result);
+        serial_write("\r\n");
+        return;
+    }
+
+    serial_write("VGK: stan stronicowania firmware CR0=");
+    serial_write_hex(state.cr0);
+    serial_write(" CR3=");
+    serial_write_hex(state.cr3);
+    serial_write(" CR4=");
+    serial_write_hex(state.cr4);
+    serial_write(" EFER=");
+    serial_write_hex(state.efer);
+    serial_write(" root=");
+    serial_write_hex(state.root_physical);
+    serial_write(" fizyczne_bity=");
+    serial_write_hex(state.physical_address_bits);
+    serial_write(" poziomy=");
+    serial_write(state.five_level_paging_active != 0U ? "5" : "4");
+    serial_write(" PCID=");
+    serial_write(state.pcid_enabled != 0U ? "ON" : "OFF");
+    serial_write(" NXE=");
+    serial_write(state.nx_enabled != 0U ? "ON" : "OFF");
+    serial_write(" PGE=");
+    serial_write(state.global_pages_enabled != 0U ? "ON" : "OFF");
+    serial_write(" WP=");
+    serial_write(state.write_protect_enabled != 0U ? "ON" : "OFF");
+    serial_write("\r\n");
+    serial_write("VGK: odczyt stanu stronicowania zakonczony; rejestry nie zostaly zmienione.\r\n");
 }
 
 typedef struct {
@@ -935,6 +976,7 @@ void vgk_kernel_main(const VGK_BOOT_INFO *boot_info)
     }
 
     serial_write("VGK: protokol startowy poprawny.\r\n");
+    report_firmware_paging_state();
 
     {
         uint64_t ist_tops[7];
