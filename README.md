@@ -76,3 +76,9 @@ W katalogu `boot/crypto/` znajduje się również interfejs weryfikacji podpisó
 Dodano także parser podpisanego wykazu plików VGK (format VGKM) w języku C. Sprawdza podpis przed odczytaniem wpisów i odrzuca niebezpieczne lub powtórzone ścieżki. Test: `make manifest-test`. Moduł nie jest jeszcze połączony z programem UEFI.
 
 Podpisany wykaz VGK można już przekazać do wspólnej kontroli plików: funkcja `vgk_manifest_verify_files` sprawdza skróty plików wskazanych w podpisanym wykazie, korzystając z funkcji odczytu dostarczonej przez przyszłą obsługę systemu plików. Test obejmuje również wykrycie podmienionej zawartości. Integracja z rzeczywistym odczytem nośnika UEFI jest kolejnym etapem.
+
+## Inteligentny Opiekun Systemu (IOS)
+
+Wymagania dotyczące rozmowy z IOS, kontrolowanego wykonywania poleceń, wspólnej konfiguracji z panelem ustawień, zapory, kopii zapasowych, aktywnego nadzoru, dziennika audytowego i granic uprawnień opisano w [dokumencie zarządzania systemem przez IOS](docs/IOS_ZARZADZANIE_SYSTEMEM.md).
+
+Dokument jest kontraktem projektowym. Funkcje te nie są przez samo dodanie dokumentacji uznane za zaimplementowane ani aktywne; wymagają realizacji, testów i integracji z rzeczywistymi podsystemami VGK.
