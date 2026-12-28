@@ -24,7 +24,10 @@ disassembly = subprocess.run(
 for instruction in ("lgdt", "ltr", "lidt"):
     if instruction not in disassembly:
         raise SystemExit(f"FAIL: test image is missing {instruction}")
-if any("mov" in line and "%cr3" in line for line in disassembly.splitlines()):
+# AT&T syntax: destination is the final operand. Permit CR3 reads,
+# reject only instructions that load a new CR3 value.
+cr3_write = re.compile(r"\\bmov[a-z]*\\s+[^,]+,\\s*%cr3(?:\\b|$)")
+if any(cr3_write.search(line) for line in disassembly.splitlines()):
     raise SystemExit("FAIL: double-fault test must not activate a new CR3")
 
 symbols_text = subprocess.run(
