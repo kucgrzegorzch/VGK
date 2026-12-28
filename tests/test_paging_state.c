@@ -45,6 +45,8 @@ int main(void)
     EXPECT(state.pcid_enabled == 1U);
     EXPECT(state.current_pcid == 0x123U);
     EXPECT(state.root_physical == UINT64_C(0xABCDF000));
+    EXPECT(state.nx_supported == 1U && state.nx_enabled == 0U);
+    EXPECT(vgk_paging_state_allows_four_level_builder(&state) == 0);
 
     /* Five-level mode is reported only when CPUID advertises LA57. */
     EXPECT(vgk_paging_state_decode(
