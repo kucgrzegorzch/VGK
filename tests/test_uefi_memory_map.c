@@ -38,7 +38,7 @@ int main(void)
 
     if (vgk_uefi_normalize_memory_map(
             raw, sizeof(raw), sizeof(TEST_DESCRIPTOR_STRIDE), 1,
-            output, 4, &count) != 0) {
+            36, output, 4, &count) != 0) {
         puts("FAIL: poprawna mapa firmware zostala odrzucona");
         ++failures;
     } else if (count != 4 ||
@@ -57,14 +57,14 @@ int main(void)
     count = 99;
     if (vgk_uefi_normalize_memory_map(
             raw, sizeof(raw), sizeof(TEST_DESCRIPTOR_STRIDE), 2,
-            output, 4, &count) == 0 || count != 0) {
+            36, output, 4, &count) == 0 || count != 0) {
         puts("FAIL: zaakceptowano nieznana wersje deskryptora");
         ++failures;
     }
 
     count = 99;
     if (vgk_uefi_normalize_memory_map(
-            raw, sizeof(raw), 32, 1, output, 4, &count) == 0 || count != 0) {
+            raw, sizeof(raw), 32, 1, 36, output, 4, &count) == 0 || count != 0) {
         puts("FAIL: zaakceptowano zbyt maly rozmiar deskryptora");
         ++failures;
     }
@@ -72,7 +72,7 @@ int main(void)
     count = 99;
     if (vgk_uefi_normalize_memory_map(
             raw, sizeof(raw), sizeof(TEST_DESCRIPTOR_STRIDE), 1,
-            output, 3, &count) == 0 || count != 0) {
+            36, output, 3, &count) == 0 || count != 0) {
         puts("FAIL: zaakceptowano zbyt maly bufor wynikowy");
         ++failures;
     }
@@ -81,7 +81,7 @@ int main(void)
     put_descriptor(&raw[1], 7, UINT64_C(0x2000), 2, 0);
     if (vgk_uefi_normalize_memory_map(
             raw, 2 * sizeof(TEST_DESCRIPTOR_STRIDE),
-            sizeof(TEST_DESCRIPTOR_STRIDE), 1, output, 4, &count) == 0) {
+            sizeof(TEST_DESCRIPTOR_STRIDE), 1, 36, output, 4, &count) == 0) {
         puts("FAIL: zaakceptowano nakladajace sie zakresy");
         ++failures;
     }
@@ -89,7 +89,7 @@ int main(void)
     put_descriptor(&raw[0], 7, UINT64_MAX - UINT64_C(0xFFF), 2, 0);
     if (vgk_uefi_normalize_memory_map(
             raw, sizeof(TEST_DESCRIPTOR_STRIDE),
-            sizeof(TEST_DESCRIPTOR_STRIDE), 1, output, 3, &count) == 0) {
+            sizeof(TEST_DESCRIPTOR_STRIDE), 1, 36, output, 3, &count) == 0) {
         puts("FAIL: zaakceptowano przepełnienie adresu fizycznego");
         ++failures;
     }
@@ -97,7 +97,7 @@ int main(void)
     put_descriptor(&raw[0], 7, UINT64_C(0x1000), 0, 0);
     if (vgk_uefi_normalize_memory_map(
             raw, sizeof(TEST_DESCRIPTOR_STRIDE),
-            sizeof(TEST_DESCRIPTOR_STRIDE), 1, output, 3, &count) == 0) {
+            sizeof(TEST_DESCRIPTOR_STRIDE), 1, 36, output, 3, &count) == 0) {
         puts("FAIL: zaakceptowano deskryptor o zerowej liczbie stron");
         ++failures;
     }
@@ -106,7 +106,7 @@ int main(void)
     count = 99;
     if (vgk_uefi_normalize_memory_map(
             raw, sizeof(TEST_DESCRIPTOR_STRIDE),
-            sizeof(TEST_DESCRIPTOR_STRIDE), 1, output, 3, &count) == 0 ||
+            sizeof(TEST_DESCRIPTOR_STRIDE), 1, 36, output, 3, &count) == 0 ||
         count != 0) {
         puts("FAIL: zaakceptowano nie wyrownany poczatek zakresu UEFI");
         ++failures;
@@ -116,9 +116,55 @@ int main(void)
     count = 0;
     if (vgk_uefi_normalize_memory_map(
             raw, sizeof(TEST_DESCRIPTOR_STRIDE),
-            sizeof(TEST_DESCRIPTOR_STRIDE), 1, output, 4, &count) != 0 ||
+            sizeof(TEST_DESCRIPTOR_STRIDE), 1, 36, output, 4, &count) != 0 ||
         count != 1U || output[0].type != VGK_MEMORY_RESERVED) {
         puts("FAIL: EfiReservedMemoryType musi pozostac pamiecia RESERVED");
+        ++failures;
+    }
+
+
+    /* A 36-bit CPU can address the final 4 KiB page below 64 GiB. */
+    put_descriptor(&raw[0], 7,
+                   (UINT64_C(1) << 36) - UINT64_C(0x1000), 1, 0);
+    count = 0;
+    if (vgk_uefi_normalize_memory_map(
+            raw, sizeof(TEST_DESCRIPTOR_STRIDE),
+            sizeof(TEST_DESCRIPTOR_STRIDE), 1, 36, output, 4, &count) != 0 ||
+        count != 1U || output[0].base !=
+            (UINT64_C(1) << 36) - UINT64_C(0x1000)) {
+        puts("FAIL: odrzucono ostatnia strone w limicie 36-bitowym");
+        ++failures;
+    }
+
+    /* A descriptor starting at 64 GiB is outside the 36-bit address space. */
+    put_descriptor(&raw[0], 7, UINT64_C(1) << 36, 1, 0);
+    count = 99;
+    if (vgk_uefi_normalize_memory_map(
+            raw, sizeof(TEST_DESCRIPTOR_STRIDE),
+            sizeof(TEST_DESCRIPTOR_STRIDE), 1, 36, output, 4, &count) == 0 ||
+        count != 0) {
+        puts("FAIL: zaakceptowano zakres poza limitem 36-bitowym");
+        ++failures;
+    }
+
+    /* A range that begins below the limit but crosses it must also fail. */
+    put_descriptor(&raw[0], 7,
+                   (UINT64_C(1) << 36) - UINT64_C(0x1000), 2, 0);
+    count = 99;
+    if (vgk_uefi_normalize_memory_map(
+            raw, sizeof(TEST_DESCRIPTOR_STRIDE),
+            sizeof(TEST_DESCRIPTOR_STRIDE), 1, 36, output, 4, &count) == 0 ||
+        count != 0) {
+        puts("FAIL: zaakceptowano zakres przekraczajacy limit 36-bitowy");
+        ++failures;
+    }
+
+    count = 99;
+    if (vgk_uefi_normalize_memory_map(
+            raw, sizeof(TEST_DESCRIPTOR_STRIDE),
+            sizeof(TEST_DESCRIPTOR_STRIDE), 1, 31, output, 4, &count) == 0 ||
+        count != 0) {
+        puts("FAIL: zaakceptowano nieobslugiwana szerokosc adresowania");
         ++failures;
     }
 
