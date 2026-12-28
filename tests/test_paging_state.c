@@ -51,7 +51,7 @@ int main(void)
         48U, 1U, 0U, 0U, 0U, 0U, 0U, &state) ==
         VGK_PAGING_STATE_UNSUPPORTED);
 
-    /* LA57 is supported and active when CPUID.7.0:EBX[16] is set. */
+    /* LA57 is supported and active when CPUID.7.0:ECX[16] is set. */
     EXPECT(vgk_paging_state_decode(
         CR0_BASE, 0x12345000U, CR4_BASE | LA57, EFER_BASE,
         48U, 1U, 0U, 0U, 1U, 0U, 0U, &state) ==
