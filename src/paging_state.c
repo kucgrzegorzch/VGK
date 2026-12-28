@@ -155,9 +155,13 @@ VGK_PAGING_STATE_RESULT vgk_paging_state_capture(VGK_PAGING_STATE *state)
         state);
 }
 
-/* Refuse to use the four-level builder while firmware has LA57 active. */
+/*
+ * The builder emits NX leaf entries. NX must therefore be supported and
+ * EFER.NXE must already be enabled; this routine never enables it.
+ */
 int vgk_paging_state_allows_four_level_builder(const VGK_PAGING_STATE *state)
 {
     return state != 0 && state->paging_active != 0U &&
-           state->five_level_paging_active == 0U;
+           state->five_level_paging_active == 0U &&
+           state->nx_supported != 0U && state->nx_enabled != 0U;
 }
