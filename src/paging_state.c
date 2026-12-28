@@ -154,3 +154,10 @@ VGK_PAGING_STATE_RESULT vgk_paging_state_capture(VGK_PAGING_STATE *state)
         (uint8_t)((leaf7_ebx & CPUID_SMAP) != 0U),
         state);
 }
+
+/* Refuse to use the four-level builder while firmware has LA57 active. */
+int vgk_paging_state_allows_four_level_builder(const VGK_PAGING_STATE *state)
+{
+    return state != 0 && state->paging_active != 0U &&
+           state->five_level_paging_active == 0U;
+}
