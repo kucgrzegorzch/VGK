@@ -53,12 +53,14 @@ int vgk_uefi_normalize_memory_map(
     size_t firmware_map_size,
     size_t descriptor_size,
     uint32_t descriptor_version,
+    uint8_t physical_address_bits,
     VGK_MEMORY_MAP_ENTRY *output,
     size_t output_capacity,
     size_t *output_count)
 {
     const uint8_t *bytes = (const uint8_t *)firmware_map;
     size_t count;
+    uint64_t physical_limit;
 
     if (output_count == 0)
         return -1;
@@ -67,11 +69,14 @@ int vgk_uefi_normalize_memory_map(
     if (firmware_map == 0 || output == 0 ||
         firmware_map_size == 0 ||
         descriptor_version != VGK_EFI_MEMORY_DESCRIPTOR_VERSION ||
+        physical_address_bits < 32U || physical_address_bits > 52U ||
         descriptor_size < sizeof(VGK_EFI_MEMORY_DESCRIPTOR) ||
         (descriptor_size & 7U) != 0 ||
         (firmware_map_size % descriptor_size) != 0 ||
         ((uintptr_t)firmware_map & 7U) != 0)
         return -1;
+
+    physical_limit = UINT64_C(1) << physical_address_bits;
 
     count = firmware_map_size / descriptor_size;
     if (count == 0 || count > output_capacity)
@@ -98,7 +103,9 @@ int vgk_uefi_normalize_memory_map(
         if (descriptor.physical_start > UINT64_MAX - length)
             return -1;
         end = descriptor.physical_start + length;
-        if (end <= descriptor.physical_start)
+        if (end <= descriptor.physical_start ||
+            descriptor.physical_start >= physical_limit ||
+            length > physical_limit - descriptor.physical_start)
             return -1;
 
         output[i].base = descriptor.physical_start;

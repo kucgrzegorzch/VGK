@@ -17,6 +17,7 @@ int vgk_uefi_normalize_memory_map(
     size_t firmware_map_size,
     size_t descriptor_size,
     uint32_t descriptor_version,
+    uint8_t physical_address_bits,
     VGK_MEMORY_MAP_ENTRY *output,
     size_t output_capacity,
     size_t *output_count);
