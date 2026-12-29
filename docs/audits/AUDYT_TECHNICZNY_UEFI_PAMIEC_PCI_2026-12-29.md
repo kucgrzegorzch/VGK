@@ -257,3 +257,18 @@ Testy integracyjne muszą potwierdzić, że:
 - nie występuje żaden zapis do konfiguracji PCI ani do BAR.
 
 **Status:** to jest wynik analizy kontraktu i projekt danych, nie implementacja. W aktualnym kodzie nie dodano metody `GetBarAttributes`, nie odczytano żadnego BAR przez tę metodę, nie zmieniono ABI `VGK_BOOT_INFO`, nie zbudowano ani nie uruchomiono nowych testów.
+
+
+### 9.11 Rzeczywisty punkt integracji w lądowniku i cykl życia buforów
+
+Dodatkowo sprawdzono `boot/uefi/bootx64.c`, `boot/uefi/uefi_services.h` i testy budowania na audytowanym SHA.
+
+- `VGK_EFI_BOOT_SERVICES_PREFIX` już udostępnia prawidłowy slot `FreePool` (offset 72) oraz `HandleProtocol` i `LocateHandleBuffer`. Nie trzeba dodawać nowego slotu Boot Services dla zwalniania listy zasobów.
+- `GetBarAttributes` sam przydziela bufor `Resources` przez firmware; lądownik nie musi wywoływać `AllocatePool` dla tego bufora. Musi natomiast wywołać istniejące `services->free_pool(resources)` dokładnie raz dla każdego nie-NULL wyniku, także po błędzie parsowania.
+- Integracja powinna znaleźć się w obecnym bloku enumeracji PCI w `start_verified_kernel()`, który działa przed pobraniem końcowej mapy pamięci i przed `ExitBootServices`. W tym miejscu dostępne są jeszcze usługi firmware, a `boot_info.pci_devices` jest stałym magazynem globalnej struktury startowej.
+- Po zakończeniu pobierania i parsowania zasobów wszystkie tymczasowe bufory firmware muszą być zwolnione przed następnym `GetMemoryMap`, ponieważ alokacje i zwolnienia zmieniają mapę pamięci i jej klucz. Nie przechowywać wskaźnika `Resources` w strukturze startowej.
+- Obecna enumeracja PCI jest diagnostyczna: błąd PCI nie blokuje startu. Nowy etap powinien zachować tę zasadę, ale rozróżniać: brak wsparcia/zasobu dla konkretnego BAR, błąd odczytu BAR, błąd zwolnienia bufora i niekompletność inwentarza. Żadnego z tych stanów nie wolno po cichu przedstawiać jako kompletnego, zweryfikowanego zestawu BAR.
+- `VGK_BOOT_INFO` jest stałym obiektem, a jego walidacja sprawdza wersję i `structure_size`. Dodanie tablicy BAR wymaga jawnego zwiększenia wersji protokołu, nowych limitów, walidacji całej tablicy oraz aktualizacji testów ABI/boot info i wszystkich konsumentów. Nie wolno zmieniać układu protokołu niejawnie.
+- W aktualnym `bootx64.c` po enumeracji PCI następuje pobranie mapy UEFI, normalizacja i walidacja `VGK_BOOT_INFO`, a następnie preflight tablic stron. Nowe rekordy BAR muszą zostać wypełnione przed walidacją startową i muszą być uwzględnione w walidatorze kolizji/preflight, zanim jakikolwiek kod rozważy mapowanie.
+
+**Wniosek integracyjny:** dostępne są już potrzebne punkty zaczepienia UEFI i magazyn stały. Nie ma potrzeby przekazywania firmware-owych buforów dalej. Implementacja BAR wymaga jednak osobnej zmiany wersjonowanego protokołu startowego oraz testów parsera i walidatora; nie jest bezpieczną, lokalną zmianą samego skanera.
