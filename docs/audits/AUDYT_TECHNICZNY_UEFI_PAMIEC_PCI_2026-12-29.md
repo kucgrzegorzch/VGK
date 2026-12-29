@@ -403,3 +403,101 @@ Ta sekcja **koryguje** wcześniejsze, ostrożnościowe sformułowanie w punkcie 
 - deskryptory wielu zakresów dla jednego BAR — nie scalać ich bez jawnej reguły; oznaczyć AMBIGUOUS do czasu obsługi listy zakresów.
 
 **Status:** semantyka hostowej bazy została doprecyzowana na podstawie UEFI 2.10. Projekt pozostaje niezaimplementowany. Nadal wymaga rozstrzygnięcia bezpiecznego ograniczenia parsera bufora firmware, testów na rzeczywistych firmware oraz sprawdzenia semantyki offsetu dla wartości reprezentujących przesunięcie ujemne.
+
+
+### 9.14 Granice parsera listy Resources z GetBarAttributes — ograniczenie bezpieczeństwa
+
+Kontynuowano analizę na podstawie oficjalnej UEFI Specification 2.10, sekcji 14.4.18 i tabel deskryptorów zasobów, oraz ACPI Specification 6.5, sekcji 6.4.3.5.1 i 6.4.2.9.
+
+Źródła normatywne:
+- UEFI 2.10, 14.4.18: https://uefi.org/specs/UEFI/2.10/14_Protocols_PCI_Bus_Support.html
+- ACPI 6.5, 6.4.3.5.1 i 6.4.2.9: https://uefi.org/specs/ACPI/6.5/06_Device_Configuration.html
+
+#### 9.14.1 Co można bezpiecznie ustalić z formatu
+
+UEFI ogranicza listę zasobów BAR do dwóch rodzajów deskryptorów:
+- QWORD Address Space Descriptor (0x8A);
+- End Tag (0x79).
+
+Lista ma zawierać jeden lub więcej deskryptorów QWORD, po których następuje End Tag. Deskryptor QWORD ma dwubajtowe pole długości. W formacie ACPI bajt 0 jest nagłówkiem dużego elementu, bajty 1–2 określają długość danych po trzybajtowym nagłówku, a QWORD Address Space Descriptor ma minimalną długość danych 0x2B. Dla standardowego układu QWORD opisanego przez UEFI 2.10 należy oczekiwać długości danych 0x2B i łącznej długości deskryptora 46 bajtów.
+
+End Tag ma dwa bajty: 0x79 oraz bajt sumy kontrolnej. Wartość sumy równa zero oznacza, że kontrola sumy jest uznawana za poprawną bez dalszego sprawdzania. Dla wartości niezerowej trzeba zweryfikować sumę zgodnie z regułami listy deskryptorów ACPI; nie wolno traktować dowolnej wartości niezerowej jako poprawnej.
+
+Parser może zatem kontrolować:
+- dokładny typ deskryptora;
+- dostępność nagłówka przed odczytem jego pól;
+- długość QWORD przed odczytem całej struktury;
+- dozwolone wartości Resource Type: Memory, I/O i Bus Number;
+- zarezerwowane bity i flagi właściwe dla danego typu;
+- obecność dokładnie jednego końcowego End Tag;
+- brak dodatkowych danych po End Tag, jeśli długość całej listy jest znana;
+- poprawność sumy kontrolnej, gdy bajt checksum jest niezerowy;
+- maksymalną liczbę deskryptorów i maksymalną liczbę bajtów przetwarzanych przez politykę VGK.
+
+#### 9.14.2 Krytyczny brak długości bufora
+
+Sygnatura GetBarAttributes() zwraca Resources jako VOID **. Specyfikacja mówi, że firmware przydziela bufor przez AllocatePool, a wywołujący ma go zwolnić przez FreePool. Nie zwraca jednak obok wskaźnika:
+- długości przydzielonego bufora;
+- liczby deskryptorów;
+- maksymalnej liczby bajtów listy;
+- osobnego wskaźnika końca bufora.
+
+Pole długości wewnątrz QWORD opisuje wyłącznie rozmiar pojedynczego deskryptora, a nie rozmiar całej alokacji. End Tag wskazuje koniec logicznej listy, lecz samo jego wystąpienie nie dowodzi, że odczyt do jego pozycji mieścił się w przydzielonym obszarze.
+
+FreePool() przyjmuje wyłącznie wskaźnik i zwraca status. W sprawdzonym prefiksie Boot Services VGK nie ma standardowej metody zwracającej rozmiar konkretnej alokacji puli. Deskryptory mapy pamięci UEFI opisują obszary pamięci, ale nie ujawniają dokładnej granicy pojedynczej alokacji AllocatePool wewnątrz puli.
+
+#### 9.14.3 Dlaczego sam limit parsera nie wystarcza
+
+Limit, na przykład maksymalnie 16 deskryptorów albo maksymalnie 1024 bajty, jest potrzebny do ograniczenia czasu i ilości pracy. Nie rozwiązuje jednak problemu granic pamięci.
+
+Jeżeli firmware zwróci bufor krótszy niż przyjęty limit, parser nie może bez dowodu odczytać kolejnych bajtów tylko dlatego, że nie osiągnął jeszcze własnego limitu. Skanowanie do znalezienia 0x79 bez znanej granicy może wyjść poza przydzielony obszar. Wstępny odczyt nagłówka i pola długości również wymaga uprzedniego dowodu, że odpowiednie bajty należą do bufora.
+
+Wniosek: twardy limit jest ograniczeniem zasobów parsera, ale nie jest dowodem bezpieczeństwa pamięciowego. Nie wolno opisywać parsera jako bezpiecznego wyłącznie dlatego, że odrzuca listy bez End Tag przed osiągnięciem limitu.
+
+#### 9.14.4 Konsekwencja dla projektu VGK
+
+Na podstawie samego standardowego interfejsu GetBarAttributes() nie można wykazać pełnej kontroli granic odczytu w zwykłym kodzie C, ponieważ interfejs nie udostępnia długości alokacji. Nie należy:
+- zgadywać rozmiaru bufora;
+- zakładać, że bufor ma jeden deskryptor;
+- zakładać, że End Tag znajduje się w pierwszych N bajtach;
+- odczytywać nagłówków deskryptorów bez uprzednio znanej granicy;
+- polegać na nieudokumentowanym układzie nagłówków wewnętrznych alokatora firmware;
+- skanować pamięci poza potwierdzonym zakresem w poszukiwaniu End Tag.
+
+Przed implementacją należy wskazać i udokumentować dodatkową podstawę gwarantującą granice pamięci. Może nią być wyłącznie jawny, wiarygodny kontrakt konkretnego środowiska firmware lub inny mechanizm, który rzeczywiście dostarcza rozmiar/koniec bufora. Nie wolno przedstawiać założenia o poprawnym zachowaniu firmware jako gwarancji wynikającej ze specyfikacji UEFI.
+
+Jeśli nie da się uzyskać takiej gwarancji, bezpieczna decyzja dla VGK to nie parsować Resources w obecnym modelu interfejsu. Zachować status BAR jako UNAVAILABLE/UNSUPPORTED i nie mapować zasobu. Nie jest to powód do odczytu ani modyfikowania rejestrów BAR metodą zapisu wzorca.
+
+#### 9.14.5 Wymagania testowe, gdy granica bufora zostanie wiarygodnie określona
+
+Po rozwiązaniu problemu długości bufora testy parsera powinny obejmować co najmniej:
+- bufor krótszy niż nagłówek elementu;
+- bufor krótszy niż pełny nagłówek QWORD;
+- długość QWORD mniejszą niż 0x2B, równą 0x2B i większą niż obsługiwany format;
+- długość deskryptora przekraczającą pozostałą część bufora;
+- poprawny QWORD i poprawny End Tag dokładnie na końcu bufora;
+- brak End Tag w całym zadeklarowanym buforze;
+- End Tag ucięty do jednego bajtu;
+- niezerową, poprawną i niepoprawną sumę kontrolną;
+- nieznany typ elementu, niedozwolony Resource Type i zarezerwowane bity;
+- wiele QWORD oraz przekroczenie limitu deskryptorów;
+- dane po End Tag;
+- pustą listę, pusty wskaźnik i każdy status błędu GetBarAttributes;
+- zwolnienie każdego nie-NULL bufora dokładnie raz, również po błędzie parsowania;
+- błąd FreePool i jednoznaczne oznaczenie niekompletnego wyniku;
+- ochronę przed przepełnieniem przy obliczaniu końca deskryptora i przesuwaniu wskaźnika.
+
+Testy muszą używać jawnie zadeklarowanych rozmiarów buforów testowych i sprawdzać, że parser nigdy nie odczytuje poza ich końcem. Testy z atrapą firmware nie dowodzą, że rzeczywiste firmware spełnia dodatkowy kontrakt długości.
+
+#### 9.14.6 Status i decyzja
+
+- Potwierdzono format deskryptorów oraz obecność End Tag w kontrakcie UEFI.
+- Potwierdzono, że standardowa sygnatura GetBarAttributes() nie zwraca długości bufora Resources.
+- Nie znaleziono w używanym przez VGK prefiksie Boot Services metody odczytu rozmiaru konkretnej alokacji puli.
+- Sam limit bajtów lub liczby deskryptorów nie rozwiązuje braku granicy pamięci.
+- Parser Resources nie jest obecnie gotowy do bezpiecznej implementacji na podstawie samego standardowego interfejsu.
+- Nie zmieniono kodu, ABI VGK_BOOT_INFO, wersji protokołu, testów ani zachowania startowego.
+- Nie wywołano GetBarAttributes, Pci.Write, SetBarAttributes ani żadnej metody dostępu do BAR.
+
+**Decyzja audytowa:** wstrzymać implementację dekodowania BAR do czasu wykazania wiarygodnego kontraktu granic bufora. W przypadku braku takiego kontraktu zachować BAR jako niedostępny/nierozpoznany i nie mapować. To ograniczenie interfejsu firmware, a nie potwierdzony błąd aktualnego skanera PCI.
+
