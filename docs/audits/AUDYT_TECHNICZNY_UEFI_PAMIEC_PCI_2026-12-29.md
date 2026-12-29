@@ -137,7 +137,21 @@ W `vgk_uefi_pci_enumerate()` błędy `HandleProtocol` albo odczytu tożsamości 
 
 Zalecenie: w osobnym zadaniu określić jawny status niepełnego skanowania i liczbę pominiętych funkcji. Nie wolno przedstawiać niepełnego inwentarza jako kompletnego. Dodać testy błędu HandleProtocol, błędu Pci.Read, błędnej lokalizacji i mieszanych wyników.
 
-### 9.4 Następny etap PCI
+### 9.4 Szczegółowa ocena dostępu do BAR
+
+Odczytane 16 DWORD-ów konfiguracji obejmuje pierwsze 64 bajty standardowej przestrzeni konfiguracji, w tym rejestry BAR, ale `vgk_uefi_pci_read_identity()` wykorzystuje wyłącznie DWORD-y z identyfikatorami, klasą i typem nagłówka. Wartości BAR nie są zapisywane do inwentarza ani walidowane.
+
+Nagłówek `VGK_EFI_PCI_IO_PROTOCOL` deklaruje tylko metodę `Pci.Read`, metodę `Pci.Write` oraz `GetLocation`. Zachowuje sześć nieinterpretowanych slotów pomiędzy `Pci` a `GetLocation`, z asercjami ABI dla offsetów 32 i 96. Nie deklaruje ani nie wywołuje `GetBarAttributes`. Nie ma też w strukturze startowej VGK pól na znormalizowane zasoby BAR.
+
+W konsekwencji obecny kod nie ustala baz, rozmiarów ani atrybutów przydzielonych BAR. Nie można na jego podstawie stwierdzić, że jakikolwiek zakres BAR jest bezpieczny do mapowania. Nie należy ustalać rozmiaru BAR przez zapis all-ones do rejestru — byłaby to modyfikacja konfiguracji urządzenia i wykracza poza etap tylko do odczytu.
+
+**Zalecana bezpieczna droga:** rozszerzyć odczyt ABI protokołu UEFI o prawidłowo zweryfikowaną metodę `GetBarAttributes` i użyć jej do odczytu przydzielonych zasobów, bez wywoływania `Pci.Write` ani metod DMA. Zweryfikować deskryptory zasobów, zwolnienie buforów zwróconych przez firmware, indeksy BAR dozwolone dla danego typu nagłówka oraz wszystkie przepełnienia i granice fizyczne. Jeśli firmware nie udostępnia wiarygodnych atrybutów/zakresu, oznaczyć BAR jako nierozpoznany i nie mapować go. Samo odczytanie surowego rejestru BAR nie daje długości zasobu.
+
+### 9.5 Uściślenie statusu niepełnego skanowania
+
+Kod enumeracji pomija funkcję, gdy `HandleProtocol` zawiedzie, wskaźnik protokołu jest pusty albo `vgk_uefi_pci_read_identity()` zwróci błąd. W takich przypadkach nie ustawia osobnej flagi ani licznika pominiętych funkcji. Jeżeli pozostałe funkcje zostaną odczytane, funkcja może zwrócić sukces z niepełnym inwentarzem. Obecny test `tests/test_uefi_pci.c` sprawdza poprawne odczyty dwóch urządzeń, ograniczenie pojemności i błąd `FreePool`, ale nie symuluje błędu `HandleProtocol` ani `Pci.Read`. Zatem ryzyko niepełnego skanu jest potwierdzone inspekcją kodu, natomiast zachowanie tych konkretnych ścieżek nie ma testu negatywnego.
+
+### 9.6 Następny etap PCI
 
 Przed jakąkolwiek obsługą urządzeń zaprojektować osobny, tylko do odczytu etap dekodowania przydzielonych BAR:
 1. rozpoznawanie nagłówków typu 0 i 1 oraz prawidłowych BAR 32-bit/64-bit;
