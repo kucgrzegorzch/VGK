@@ -111,8 +111,13 @@ Lądownik zmienia stos na własny stos jądra. Pełne mapowanie obrazu lądownik
 - `VGK_BOOT_INFO` sprawdza liczbę i rozmiar rekordów, BDF, nieobecny identyfikator, powtórzone adresy funkcji, flagę obcięcia i wyzerowanie niewykorzystanych rekordów.
 - Jądro raportuje obecność lub brak inwentarza PCI; w sprawdzonej ścieżce nie konfiguruje urządzeń ani nie uruchamia sterowników.
 
-### 9.2 Czego obecny etap celowo nie robi
+### 9.2 Granica po ExitBootServices i czego obecny etap nie robi
 
+- Enumeracja jest wykonywana w lądowniku przed ExitBootServices. Do protokołu startowego trafiają wyłącznie rekordy znormalizowane; uchwyty i wskaźniki protokołu firmware nie są przekazywane.
+- W sprawdzonych modułach ACPI (`src/acpi.c`, `include/vgk_acpi.h`) nie znaleziono obsługi tabeli MCFG ani mapowania ECAM. W jądrze (`src/kernel_native.c`) inwentarz jest jedynie raportowany diagnostycznie; nie znaleziono własnego mechanizmu dostępu do przestrzeni konfiguracji PCI po ExitBootServices.
+- W konsekwencji obecny etap nie zapewnia jądru bieżącego odczytu ani konfiguracji PCI po wyjściu z usług startowych UEFI. To ograniczenie zakresu, zgodne z planem etapowania, a nie potwierdzony błąd.
+
+Obecny etap celowo:
 - nie zapisuje do rejestrów konfiguracyjnych PCI;
 - nie zmienia BAR, MSI/MSI-X ani ustawień zasilania;
 - nie mapuje BAR jako MMIO;
