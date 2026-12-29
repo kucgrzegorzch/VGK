@@ -724,3 +724,105 @@ Testy atrap potwierdzą reguły parsera i selekcji indeksów, ale nie dowiodą z
 - Linux `pci_regs.h` — definicje typów nagłówków, liczby i ograniczeń slotów BAR oraz pól nagłówka CardBus: https://github.com/torvalds/linux/blob/master/include/uapi/linux/pci_regs.h
 - OSDev PCI — układy nagłówków typów 0, 1 i 2 oraz reguła BAR 64-bit zajmującego dwa sloty: https://wiki.osdev.org/PCI
 - Texas Instruments PCI1520-EP, opis rejestru CardBus Socket/ExCA Base-Address pod offsetem 0x10: https://www.ti.com/lit/ds/symlink/pci1520-ep.pdf
+
+
+### 9.17. Zachowanie pola Header Type i kompletność inwentarza PCI
+
+#### 9.17.1. Źródło i format pola
+
+W standardowej przestrzeni konfiguracji PCI rejestr DWORD pod offsetem 0x0C zawiera:
+- bajt 0x0C — Cache Line Size;
+- bajt 0x0D — Latency Timer;
+- bajt 0x0E — Header Type;
+- bajt 0x0F — BIST.
+
+Wartość Header Type jest podzielona na:
+- bity 6:0 — kod układu nagłówka;
+- bit 7 — znacznik wielofunkcyjności (Multifunction).
+
+Kod układu wynosi 0 dla standardowego nagłówka urządzenia, 1 dla mostka PCI–PCI i 2 dla mostka CardBus. Pozostałe wartości kodu układu są zarezerwowane w klasycznym formacie PCI. Bit 7 nie jest częścią kodu typu nagłówka i musi być rozpatrywany oddzielnie.
+
+W praktyce bezpieczna normalizacja kodu typu to maskowanie bitu 7: `header_type & 0x7F`. Oryginalny bajt można zachować dla diagnostyki, ale nie wolno porównywać całej wartości z 0, 1 lub 2, jeśli bit wielofunkcyjności może być ustawiony.
+
+#### 9.17.2. Zachowanie aktualnego kodu VGK
+
+W `boot/uefi/uefi_pci.c` funkcja `vgk_uefi_pci_read_identity()` odczytuje 16 DWORD-ów konfiguracji PCI. Wartość pola Header Type pobiera z `cfg[3] >> 16` i zapisuje bezpośrednio do `VGK_PCI_DEVICE.header_type`. Oznacza to, że zachowuje cały surowy bajt, łącznie z bitem 7.
+
+Test `tests/test_uefi_pci.c` celowo ustawia bajt na 0x81 i sprawdza, że wynikowy rekord zawiera 0x81. Nie jest to samo w sobie błąd: zachowanie surowej wartości jest przydatne i zgodne z intencją testu. Błędem przyszłej logiki byłoby potraktowanie 0x81 jako nieznanego kodu nagłówka zamiast rozpoznania kodu 1 oraz osobnego znacznika wielofunkcyjności.
+
+W aktualnym kodzie nie znaleziono użycia pola `header_type` do wyboru układu rejestrów ani do odczytu BAR. Nie ma więc obecnie potwierdzonego błędu dostępu do nieprawidłowego slotu BAR z powodu tego pola. Ryzyko dotyczy przyszłej implementacji parsera i diagnostyki.
+
+#### 9.17.3. Walidacja i reprezentacja
+
+`vgk_pci_device_is_valid()` sprawdza rekord nie-NULL, zakres numeru urządzenia i funkcji oraz identyfikator Vendor ID różny od 0xFFFF. Nie sprawdza kodu Header Type ani nie rozdziela bitu wielofunkcyjności. Testy `tests/test_pci.c` nie obejmują wartości Header Type.
+
+Dla przyszłej warstwy PCI należy rozdzielić trzy pojęcia:
+1. surowy bajt Header Type — zachowany bez utraty bitów;
+2. znormalizowany kod układu — `raw & 0x7F`;
+3. flaga wielofunkcyjności — `(raw & 0x80) != 0`.
+
+Nieznany lub zarezerwowany kod układu nie może być automatycznie interpretowany jako typ 0. Należy oznaczyć układ jako nieobsługiwany i nie wykonywać zależnych od typu odczytów BAR. Zachowanie surowego pola w rekordzie nie wymaga zmiany ABI, jeśli normalizacja będzie wykonywana lokalnie przez przyszły kod.
+
+#### 9.17.4. Kompletność enumeracji i ciche pominięcia
+
+Aktualny `vgk_uefi_pci_enumerate()` otrzymuje listę uchwytów PCI I/O przez `LocateHandleBuffer()`, a następnie dla każdego uchwytu:
+- wywołuje `HandleProtocol()`;
+- odczytuje identyfikację i lokalizację;
+- w przypadku błędu `HandleProtocol`, pustego wskaźnika protokołu albo błędu `vgk_uefi_pci_read_identity()` wykonuje `continue`.
+
+Takie pominięcie nie zwiększa licznika błędów i nie zmienia wyniku końcowego. Jeżeli co najmniej jeden uchwyt zostanie pominięty, a pozostałe zostaną poprawnie odczytane, funkcja może zwrócić sukces i niepełny inwentarz bez jawnego oznaczenia niekompletności.
+
+Przekroczenie pojemności wyjściowej zachowuje się inaczej: funkcja ustawia wynik -2, zwalnia bufor uchwytów i zwraca liczbę rekordów już zapisanych. Jest to częściowy inwentarz, ale interfejs nie dostarcza osobnego pola `truncated` ani licznika pominiętych funkcji. Błąd FreePool powoduje wyzerowanie rekordów i count=0 — ten przypadek jest fail-closed, ale nie rozwiązuje problemu cichych pominięć.
+
+Ponieważ źródłem listy są uchwyty protokołu UEFI, a nie własny skaner magistrali VGK, brak uchwytu w zwróconej liście nie dowodzi sam w sobie braku fizycznej funkcji PCI. Raport nie może przedstawiać tej listy jako dowodu kompletnego wykrycia całej topologii PCI.
+
+#### 9.17.5. Wymagania dla przyszłej implementacji
+
+Przed użyciem Header Type do wyboru rejestrów i BAR należy:
+- zachować surowy bajt, ale porównywać znormalizowany kod `raw & 0x7F`;
+- osobno udostępnić znacznik wielofunkcyjności bitu 7;
+- jawnie obsłużyć typy 0, 1 i 2 zgodnie z sekcją 9.16;
+- odrzucać nieznane/zarezerwowane typy bez odczytów specyficznych dla typu;
+- nie zakładać, że bit wielofunkcyjności oznacza, iż wszystkie funkcje 0..7 istnieją;
+- odróżniać błąd odczytu pojedynczego uchwytu od braku urządzenia;
+- raportować liczbę uchwytów wejściowych, liczbę rekordów poprawnych, liczbę pominiętych z powodu błędu oraz stan obcięcia listy;
+- nie publikować wyniku jako kompletnego, jeżeli wystąpiło pominięcie albo obcięcie;
+- zachować obecne zachowanie fail-closed dla błędu zwalniania bufora firmware.
+
+Nie przesądza się teraz, czy kompletność ma być dodana jako nowe pola ABI, osobny status inwentarza czy oddzielny raport diagnostyczny. To wymaga osobnego projektu zgodnego z dokumentem nadrzędnym i kontraktem wersjonowanego protokołu startowego.
+
+#### 9.17.6. Wymagania testowe
+
+Przyszłe testy powinny obejmować:
+- surowe Header Type 0x00, 0x01 i 0x02;
+- wartości 0x80, 0x81 i 0x82, gdzie bit 7 jest ustawiony, a kod układu pozostaje odpowiednio 0, 1 i 2;
+- zarezerwowane kody układu, np. 0x03 i 0x7F, zarówno z bitem 7 wyzerowanym, jak i ustawionym;
+- potwierdzenie, że surowa wartość pozostaje zachowana;
+- potwierdzenie, że normalizacja usuwa wyłącznie bit 7;
+- potwierdzenie, że nieznany typ nie uruchamia odczytów BAR;
+- błąd HandleProtocol dla jednego z kilku uchwytów;
+- nieprawidłowy wskaźnik protokołu dla pojedynczego uchwytu;
+- błąd odczytu konfiguracji i błąd GetLocation dla pojedynczego uchwytu;
+- poprawny odczyt pozostałych uchwytów przy jednoczesnym oznaczeniu inwentarza jako niekompletnego;
+- przekroczenie pojemności i jednoznaczne oznaczenie wyniku jako obciętego;
+- błąd FreePool, który nadal zeruje rekordy i count.
+
+Testy muszą sprawdzać zarówno zawartość rekordów, jak i metadane kompletności. Sama asercja `count > 0` nie może być traktowana jako dowód kompletnego inwentarza.
+
+#### 9.17.7. Status i decyzja
+
+- Potwierdzono, że aktualny kod zapisuje surowy bajt Header Type, w tym bit 7.
+- Potwierdzono, że test UEFI PCI wymaga zachowania wartości 0x81.
+- Potwierdzono, że aktualny walidator rekordu nie sprawdza kodu Header Type.
+- Nie znaleziono obecnie użycia Header Type do odczytu BAR ani wyboru układu nagłówka.
+- Potwierdzono, że błędy HandleProtocol i odczytu pojedynczej funkcji są cicho pomijane, bez licznika i bez flagi niekompletności.
+- Potwierdzono, że przekroczenie pojemności zwraca częściowy wynik z kodem -2, ale nie ma osobnego pola stanu obcięcia.
+- Potwierdzono, że błąd FreePool zeruje częściowy inwentarz i count.
+- Nie zmieniono kodu, ABI, testów, wersji protokołu startowego ani zachowania uruchamiania.
+
+**Decyzja audytowa:** surowy bajt Header Type należy zachować, a przyszła logika musi osobno maskować kod układu i bit wielofunkcyjności. Nieznane typy pozostają nieobsługiwane. Inwentarz PCI nie może być przedstawiany jako kompletny, jeśli część uchwytów pominięto lub wynik został obcięty. Aktualny kod ma lukę raportowania kompletności, ale ta sekcja jej nie naprawia.
+
+**Źródła wykorzystane w sekcji 9.17:**
+- UEFI Specification 2.10, rozdział 14 — interfejs PCI I/O i `GetBarAttributes()`: https://uefi.org/specs/UEFI/2.10/14_Protocols_PCI_Bus_Support.html
+- OSDev Wiki, PCI — wspólne pola nagłówka, podział Header Type na kod układu i bit wielofunkcyjności oraz layouty typów 0/1/2: https://wiki.osdev.org/PCI
+- PCI Base Specification 2.3 — opis Header Type: bity 6:0 określają układ, bit 7 oznacza wielofunkcyjność: https://www.scribd.com/document/1098467261/PCI-Base-Specification-Revision2-3-pdf
