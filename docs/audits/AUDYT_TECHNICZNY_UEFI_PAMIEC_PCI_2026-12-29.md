@@ -826,3 +826,86 @@ Testy muszą sprawdzać zarówno zawartość rekordów, jak i metadane kompletno
 - UEFI Specification 2.10, rozdział 14 — interfejs PCI I/O i `GetBarAttributes()`: https://uefi.org/specs/UEFI/2.10/14_Protocols_PCI_Bus_Support.html
 - OSDev Wiki, PCI — wspólne pola nagłówka, podział Header Type na kod układu i bit wielofunkcyjności oraz layouty typów 0/1/2: https://wiki.osdev.org/PCI
 - PCI Base Specification 2.3 — opis Header Type: bity 6:0 określają układ, bit 7 oznacza wielofunkcyjność: https://www.scribd.com/document/1098467261/PCI-Base-Specification-Revision2-3-pdf
+
+
+### 9.18. Funkcje wielofunkcyjne, mostki i granice kompletności topologii PCI
+
+#### 9.18.1. Reguła funkcji 0 i funkcji 1–7
+
+PCI definiuje numer urządzenia i numer funkcji jako odrębne części adresu BDF. Funkcja 0 jest wymagana dla istniejącego urządzenia. Bit 7 pola Header Type funkcji 0 wskazuje, czy urządzenie jest wielofunkcyjne. Jeśli bit jest wyzerowany, standardowa enumeracja nie musi sprawdzać funkcji 1–7. Jeśli bit jest ustawiony, należy sprawdzić wszystkie numery funkcji 1–7.
+
+Nie wolno kończyć sprawdzania po pierwszej nieobecnej funkcji. Specyfikacja dopuszcza dowolne numery zaimplementowanych funkcji; przykładowo mogą istnieć funkcje 0, 1 i 7, podczas gdy funkcje 2–6 nie istnieją. Nie wolno więc stosować założenia, że funkcje muszą tworzyć ciąg bez luk.
+
+Nie należy też utożsamiać bitu wielofunkcyjności z gwarancją, że wszystkie osiem funkcji istnieje. Jest to informacja o charakterze urządzenia, a nie licznik funkcji.
+
+#### 9.18.2. Co robi aktualny enumerator VGK
+
+Aktualny kod `boot/uefi/uefi_pci.c` nie implementuje algorytmu skanowania BDF:
+- nie rozpoczyna od funkcji 0 każdego numeru urządzenia;
+- nie odczytuje funkcji 1–7 na podstawie bitu wielofunkcyjności;
+- nie wykonuje własnych cykli konfiguracji PCI dla brakujących uchwytów;
+- pobiera listę uchwytów protokołu PCI I/O przez `LocateHandleBuffer()`;
+- dla każdego otrzymanego uchwytu wywołuje `HandleProtocol()`, odczytuje 16 DWORD-ów konfiguracji i pobiera BDF przez `GetLocation()`;
+- zapisuje każdy poprawny rekord niezależnie od numeru funkcji, ale nie porównuje funkcji 0 z funkcjami 1–7 ani nie raportuje luk.
+
+Wynik jest zatem inwentarzem funkcji udostępnionych przez firmware jako uchwyty PCI I/O, a nie wynikiem niezależnego, kontrolowanego przez VGK skanowania wszystkich możliwych adresów BDF. Jeśli firmware nie udostępni uchwytu dla funkcji, aktualny kod nie wykryje jej samodzielnie.
+
+#### 9.18.3. Mostki PCI–PCI i magistrale wtórne
+
+W nagłówku typu 1 rejestr DWORD pod offsetem konfiguracji `0x18` zawiera Primary Bus Number, Secondary Bus Number i Subordinate Bus Number. Pola te opisują magistralę nadrzędną, bezpośrednio podłączoną magistralę wtórną oraz najwyższy numer magistrali znajdującej się za mostkiem.
+
+Pełny enumerator magistrali musi kontrolować relacje tych numerów, unikać cykli i powtórnego skanowania oraz rozpoznawać granice hierarchii. Konfiguracja numerów magistral mostka może wymagać zapisu do przestrzeni konfiguracji i musi być traktowana jako osobna, jawnie zaprojektowana operacja systemowa — nie jako część obecnego etapu read-only.
+
+Aktualny VGK odczytuje 16 DWORD-ów konfiguracji (zakres 0x00–0x3F), więc pobiera również DWORD pod offsetem 0x18. Nie interpretuje jednak jego zawartości i nie zapisuje numerów magistral do rekordu. Nie prowadzi własnego przejścia przez mostki ani rekurencyjnego skanowania magistral wtórnych.
+
+W konsekwencji obecny kod polega na tym, że firmware i jego sterownik magistrali PCI przygotowały dostępne uchwyty. Nie jest to dowód, że VGK samodzielnie zweryfikował topologię za mostkami.
+
+#### 9.18.4. Granice wnioskowania o kompletności
+
+Należy rozdzielić następujące stany:
+1. funkcja została zwrócona jako uchwyt PCI I/O i poprawnie odczytana;
+2. uchwyt został zwrócony, ale odczyt lub HandleProtocol zakończył się błędem;
+3. funkcja nie ma uchwytu w zwróconym zestawie;
+4. enumeracja zakończyła się z powodu limitu pojemności;
+5. firmware nie udostępnił lub nie zainicjalizował dalszej części topologii.
+
+Obecna funkcja enumerująca rozróżnia błąd sprzątania oraz przekroczenie pojemności, ale cicho pomija błędy pojedynczych uchwytów i nie dostarcza metadanych kompletności. Brak uchwytu nie pozwala ustalić, czy funkcja fizycznie nie istnieje, czy nie została udostępniona przez firmware.
+
+W aktualnym zakresie nie można zatem deklarować, że inwentarz jest pełnym wykryciem wszystkich funkcji i magistral PCI/PCIe. Można stwierdzić wyłącznie, że jest to lista poprawnie odczytanych uchwytów PCI I/O, które firmware zwróciło w danym przebiegu, z zastrzeżeniem cichych pominięć i limitu pojemności.
+
+#### 9.18.5. Wymagania dla przyszłego kierunku
+
+Przed deklarowaniem pełnej enumeracji topologii należy wybrać i opisać jeden z dwóch modeli:
+- **Model oparty na firmware:** traktować uchwyty UEFI PCI I/O jako źródło inwentarza, ale dodać jawny status kompletności, liczniki błędów i ograniczenia wynikające z firmware. Nie twierdzić, że VGK samodzielnie przeskanował magistrale.
+- **Model własnego skanera VGK:** zaprojektować własny, kontrolowany interfejs odczytu konfiguracji PCI, algorytm BDF, obsługę funkcji wielofunkcyjnych oraz bezpieczne przejście przez mostki. Konieczne będzie również określenie, kto i kiedy przydziela numery magistral wtórnych. Nie wolno wykonywać zapisów konfiguracyjnych bez odrębnej akceptacji i projektu.
+
+Niezależnie od modelu wymagane są:
+- funkcja 0 jako punkt rozpoznania urządzenia;
+- sprawdzanie funkcji 1–7 tylko wtedy, gdy bit 7 Header Type funkcji 0 jest ustawiony;
+- sprawdzanie wszystkich numerów 1–7 bez przerywania po pierwszej luce;
+- walidacja BDF i wykrywanie duplikatów;
+- jawne rozróżnienie nieobecnej funkcji, błędu odczytu i braku uchwytu;
+- jawne oznaczenie wyniku obciętego i niekompletnego;
+- kontrola zakresu i spójności Primary/Secondary/Subordinate Bus Number dla mostków;
+- ochrona przed cyklami, ponownym odwiedzaniem magistral i niespójną hierarchią;
+- testy funkcji 0 + 1 + 7, funkcji 0 + 4, urządzenia jednofunkcyjnego oraz funkcji nieobecnych;
+- testy mostków z poprawnymi i niepoprawnymi numerami magistral, zagnieżdżonych mostków i powtórzonych zakresów;
+- brak zapisu do konfiguracji i brak skanowania poza uchwytami firmware w aktualnym etapie.
+
+#### 9.18.6. Status i decyzja
+
+- Potwierdzono, że standard PCI wymaga funkcji 0 i dopuszcza dowolne numery pozostałych funkcji 1–7.
+- Potwierdzono, że bit wielofunkcyjności funkcji 0 jest sygnałem do sprawdzania funkcji 1–7, a nie licznikiem istniejących funkcji.
+- Potwierdzono, że aktualny VGK nie skanuje BDF samodzielnie i nie stosuje algorytmu funkcji 0 → 1–7.
+- Potwierdzono, że aktualny VGK pobiera uchwyty PCI I/O zwrócone przez firmware i odczytuje rekordy dla uchwytów, które przejdą walidację.
+- Potwierdzono, że aktualny kod pobiera DWORD pod offsetem 0x18, lecz nie interpretuje numerów magistral mostka i nie prowadzi własnego skanowania magistral wtórnych.
+- Potwierdzono, że brak uchwytu nie jest równoznaczny z dowodem nieistnienia funkcji.
+- Nie zmieniono kodu, ABI, testów, wersji protokołu startowego ani zachowania uruchamiania.
+
+**Decyzja audytowa:** aktualną enumerację należy opisywać jako inwentarz uchwytów PCI I/O udostępnionych przez firmware, a nie jako niezależne, kompletne skanowanie topologii PCI. Pełny skaner BDF i przechodzenie przez mostki pozostają osobnym, przyszłym projektem. Do czasu jego zatwierdzenia nie wolno deklarować kompletnego wykrycia funkcji i magistral.
+
+**Źródła wykorzystane w sekcji 9.18:**
+- PCI Local Bus Specification 2.1, opis funkcji wielofunkcyjnych i obowiązkowej funkcji 0: https://www.bitsavers.org/pdf/pciSIG/PCI_Local_Bus_Specification_2.1_199506.pdf
+- PCI Local Bus Specification 2.3, opis pola Header Type i reguł funkcji wielofunkcyjnych: https://fricas.org/~p-wyk4/so/pci23.pdf
+- OSDev Wiki, PCI — opis funkcji wielofunkcyjnych, typów nagłówków i pól mostka: https://wiki.osdev.org/Pci
+- PCI Base Specification 2.3 — opis numerów magistral za mostkiem i semantyki Primary/Secondary/Subordinate: https://www.scribd.com/document/1098467261/PCI-Base-Specification-Revision2-3-pdf
