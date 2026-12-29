@@ -366,3 +366,40 @@ Ważna uwaga projektowa: dodanie tablicy 768 × 64 B zwiększy strukturę starto
 - Przed implementacją trzeba sprawdzić kontrakt BIOS: wspólny protokół startowy ma być niezależny od UEFI. Jeśli BIOS nie może pozyskać równoważnych danych, powinien jawnie raportować brak wsparcia/nieznane, nie tworzyć fikcyjnych rekordów.
 
 **Status sekcji 9.12:** projekt do przeglądu; nie zmienia kodu, wersji protokołu, testów ani zachowania startowego. Wymaga jeszcze niezależnej kontroli semantyki adresów i atrybutów oraz sprawdzenia rozmiaru obiektu startowego. Zgodność z nadrzędnymi zasadami oceniono na poziomie projektu; nie jest to zatwierdzenie zmiany ani zgoda na merge.
+
+
+### 9.13 Weryfikacja semantyki Minimum / Maximum / Translation Offset / Length — korekta projektu
+
+Zweryfikowano bezpośrednio tabelę 14.10 i opis funkcji 14.4.18 w oficjalnej UEFI Specification 2.10. Kluczowy zapis mówi:
+- Address Range Minimum: „Starting address of BAR”;
+- Address Range Maximum: „Ending address of BAR”;
+- Address Translation Offset: przesunięcie stosowane do adresu początkowego BAR w celu przeliczenia go na adres PCI; wartość zero, chyba że HostAddress i DeviceAddress dla BAR są różne;
+- Address Length: długość zasobu.
+
+UEFI wyraźnie zaznacza, że ACPI nie definiuje użycia Translation Offset dla urządzeń niebędących mostkami; rozszerzenie tej semantyki dla BAR wprowadza właśnie UEFI. Źródło: UEFI 2.10, sekcja 14.4.18, tabela 14.10: https://uefi.org/specs/UEFI/2.10/14_Protocols_PCI_Bus_Support.html (w szczególności linie tabeli 2433–2448 i opis 2431).
+
+**Wniosek i korekta wcześniejszego projektu:**
+1. `minimum` jest adresem początkowym BAR w przestrzeni HostAddress, a więc kandydatem na bazę adresową widzianą przez CPU. Nie należy dodawać do niego Translation Offset przy tworzeniu mapowania CPU.
+2. `translation_offset` należy zachować bez zmian jako informację o konwersji adresu hostowego na adres PCI/DeviceAddress. Nie używać go do przesuwania CPU `host_base`.
+3. Dla zakresu o dodatniej długości sprawdzić `minimum <= maximum`, brak przepełnienia obliczeń oraz zgodność długości z zakresem końcowym. Przy interpretacji Maximum jako adresu końcowego włącznie, warunek kontrolny to `length == maximum - minimum + 1`, przy czym obliczenie musi być wykonane bez overflow. Jeżeli deskryptor nie spełnia tej zależności, rekord nie może otrzymać statusu VALID.
+4. Adres Device/PCI można wyliczać pomocniczo jako `minimum + translation_offset` wyłącznie po zdefiniowaniu i przetestowaniu arytmetyki offsetu oraz kontroli overflow; nie jest to baza do mapowania pamięci CPU. Ponieważ pole offsetu jest QWORD, a specyfikacja nie rozwija w tym miejscu reguł reprezentacji ujemnego przesunięcia, implementacja nie może zgadywać interpretacji wartości z najwyższym bitem. Do czasu potwierdzenia reguły z normatywnym tekstem UEFI/PCI należy zachować surowy offset i nie wyliczać DeviceAddress dla przypadków niejednoznacznych.
+5. `host_base` w proponowanym rekordzie może być równe `minimum` wyłącznie po poprawnej walidacji zakresu i potwierdzeniu, że deskryptor opisuje pojedynczy, jednoznaczny zakres BAR. W przeciwnym razie pozostaje zero, a status nie może być VALID.
+6. Limit fizycznego adresowania CPU stosuje się do zakresu HostAddress `[minimum, maximum]`, nie do wartości DeviceAddress uzyskanej po translacji. Oddzielnie należy sprawdzić, czy zakres hostowy jest prawidłowy dla bieżącej mapy UEFI i nie koliduje z RAM ani innymi obiektami.
+7. Dla I/O zachować odrębną semantykę przestrzeni portów. Nie interpretować adresu I/O jako fizycznego adresu CPU i nie sprawdzać go względem fizycznego limitu adresowania RAM.
+
+Ta sekcja **koryguje** wcześniejsze, ostrożnościowe sformułowanie w punkcie 9.12.5.4 i 9.12.6, jakoby `minimum` nie mogło być traktowane jako baza host bez dodatkowej translacji. Specyfikacja określa Translation Offset jako konwersję adresu początkowego BAR na adres PCI; offset nie jest składnikiem CPU-owej bazy hostowej. W punkcie 9.12.6 pozostaje jednak wymóg zachowania surowych danych i nieobliczania DeviceAddress przy niejednoznacznej arytmetyce.
+
+#### 9.13.1 Dodatkowe przypadki testowe
+
+- `minimum == maximum` i `length == 1` — poprawny zakres jednoadresowy, jeśli pozostałe reguły deskryptora są spełnione;
+- `maximum < minimum` — odrzucić;
+- `maximum - minimum + 1` z przepełnieniem — odrzucić;
+- długość zero — odrzucić jako zasób nieużywalny;
+- długość różna od `maximum - minimum + 1` — nie przyznawać statusu VALID;
+- niezerowy Translation Offset przy prawidłowym zakresie hostowym — zachować offset, ale nie przesuwać `host_base`;
+- `minimum` lub `maximum` poza fizycznym limitem CPU — odrzucić zasób MMIO jako OUT_OF_RANGE;
+- offset powodujący overflow przy próbie obliczenia adresu PCI — zachować surowy rekord jako niekompletny/nieużywalny; nie wpływa to na samą walidację hostowego zakresu, jeśli translacja nie jest potrzebna do żadnej operacji VGK;
+- ten sam liczbowy zakres w przestrzeni I/O i Memory — traktować jako różne przestrzenie zasobów, nie jako kolizję fizycznych adresów;
+- deskryptory wielu zakresów dla jednego BAR — nie scalać ich bez jawnej reguły; oznaczyć AMBIGUOUS do czasu obsługi listy zakresów.
+
+**Status:** semantyka hostowej bazy została doprecyzowana na podstawie UEFI 2.10. Projekt pozostaje niezaimplementowany. Nadal wymaga rozstrzygnięcia bezpiecznego ograniczenia parsera bufora firmware, testów na rzeczywistych firmware oraz sprawdzenia semantyki offsetu dla wartości reprezentujących przesunięcie ujemne.
