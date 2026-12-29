@@ -1,166 +1,264 @@
-# Audyt techniczny VGK — UEFI, pamięć, stronicowanie i PCI
 
-**Data audytu:** 29 grudnia 2026  
-**Repozytorium:** `kucgrzegorzch/VGK`  
-**Audytowany kod:** commit `4fb798610c7f08990db96e24965ec76aa560fab6` (gałąź PR #98: `fix/uefi-map-physical-address-width`)  
-**Powiązany PR:** [#98 — Ogranicz mapę UEFI do fizycznej przestrzeni adresowej CPU](https://github.com/kucgrzegorzch/VGK/pull/98)  
-**Status tego dokumentu:** dokumentacja wyników przeglądu; nie jest zgodą na scalenie, nie oznacza wdrożenia poprawek ani potwierdzenia gotowości systemu.
+### 9.17. Zachowanie pola Header Type i kompletność inwentarza PCI
 
-## 1. Zasada nadrzędna i zakres
+#### 9.17.1. Źródło i format pola
 
-Wyniki należy oceniać względem nadrzędnego dokumentu **„Główne założenia systemowe VGK”**. Oryginał znajduje się pod ścieżką `docs/GLÓWNE_ZAŁOŻENIA_SYSTEMOWE.md` na gałęzi `design/main-system-principles`, w otwartym, niescalonym PR #80. Dokument nadrzędny pozostaje nietknięty i tylko do odczytu. Nie wolno go zastępować kopią ani zmieniać w ramach tego audytu.
+W standardowej przestrzeni konfiguracji PCI rejestr DWORD pod offsetem 0x0C zawiera:
+- bajt 0x0C — Cache Line Size;
+- bajt 0x0D — Latency Timer;
+- bajt 0x0E — Header Type;
+- bajt 0x0F — BIST.
 
-Audyt rozróżnia:
-- potwierdzone zachowanie kodu;
-- testy jednostkowe i automatyczne;
-- testy QEMU/OVMF;
-- brak pokrycia testami;
-- niepotwierdzone ryzyko lub lukę projektową;
-- testy na fizycznym sprzęcie.
+Wartość Header Type jest podzielona na:
+- bity 6:0 — kod układu nagłówka;
+- bit 7 — znacznik wielofunkcyjności (Multifunction).
 
-Sukces CI/QEMU nie jest dowodem działania na fizycznym komputerze. Przygotowanie struktur nie jest ich aktywacją. Brak testu nie jest sam w sobie dowodem exploita.
+Kod układu wynosi 0 dla standardowego nagłówka urządzenia, 1 dla mostka PCI–PCI i 2 dla mostka CardBus. Pozostałe wartości kodu układu są zarezerwowane w klasycznym formacie PCI. Bit 7 nie jest częścią kodu typu nagłówka i musi być rozpatrywany oddzielnie.
 
-## 2. Stan PR #98
+W praktyce bezpieczna normalizacja kodu typu to maskowanie bitu 7: `header_type & 0x7F`. Oryginalny bajt można zachować dla diagnostyki, ale nie wolno porównywać całej wartości z 0, 1 lub 2, jeśli bit wielofunkcyjności może być ustawiony.
 
-PR #98 pozostaje otwarty jako Draft i niescalony. Zmiana ogranicza zakresy mapy pamięci UEFI do fizycznej przestrzeni adresowej wykrytej przez CPUID (obsługiwane 32–52 bity), odrzucając deskryptory zaczynające się poza limitem albo przekraczające jego granicę.
+#### 9.17.2. Zachowanie aktualnego kodu VGK
 
-Opis PR wskazuje udany przebieg GitHub Actions UEFI Stage 0 (run `52329014749`). Jest to wynik CI, obejmujący automatyczne testy i QEMU/OVMF, a nie test sprzętowy. Zmiana nie aktywuje CR3 i nie przełącza tablic stron.
+W `boot/uefi/uefi_pci.c` funkcja `vgk_uefi_pci_read_identity()` odczytuje 16 DWORD-ów konfiguracji PCI. Wartość pola Header Type pobiera z `cfg[3] >> 16` i zapisuje bezpośrednio do `VGK_PCI_DEVICE.header_type`. Oznacza to, że zachowuje cały surowy bajt, łącznie z bitem 7.
 
-## 3. Mapa UEFI i alokator pamięci
+Test `tests/test_uefi_pci.c` celowo ustawia bajt na 0x81 i sprawdza, że wynikowy rekord zawiera 0x81. Nie jest to samo w sobie błąd: zachowanie surowej wartości jest przydatne i zgodne z intencją testu. Błędem przyszłej logiki byłoby potraktowanie 0x81 jako nieznanego kodu nagłówka zamiast rozpoznania kodu 1 oraz osobnego znacznika wielofunkcyjności.
 
-Potwierdzone w kodzie i testach:
-- normalizator mapy UEFI sortuje i waliduje deskryptory, w tym przepełnienia, nakładanie, wyrównanie i fizyczny limit CPU;
-- alokator udostępnia obszary sklasyfikowane jako używalne, a rezerwuje m.in. segmenty jądra, mapę pamięci, strukturę startową, pulę tablic stron, framebuffer i ACPI RSDP;
-- pula tablic stron musi mieścić się w obszarze LoaderData;
-- testy obejmują granice limitu fizycznego, brak pamięci, rezerwację RSDP i podstawowe przypadki alokatora.
+W aktualnym kodzie nie znaleziono użycia pola `header_type` do wyboru układu rejestrów ani do odczytu BAR. Nie ma więc obecnie potwierdzonego błędu dostępu do nieprawidłowego slotu BAR z powodu tego pola. Ryzyko dotyczy przyszłej implementacji parsera i diagnostyki.
 
-Braki pokrycia:
-- fragmentacja i wyczerpanie limitu zakresów;
-- długie cykle alokacji/zwalniania;
-- wiele małych, rozdzielonych obszarów;
-- integracyjne sprawdzenie wszystkich kolizji obiektów startowych i zakresów firmware/MMIO.
+#### 9.17.3. Walidacja i reprezentacja
 
-Nie stwierdzono, by alokator udostępniał jako wolną pamięć obszary jawnie zarezerwowane. Nie jest to jednak dowód kompletności wszystkich przypadków brzegowych.
+`vgk_pci_device_is_valid()` sprawdza rekord nie-NULL, zakres numeru urządzenia i funkcji oraz identyfikator Vendor ID różny od 0xFFFF. Nie sprawdza kodu Header Type ani nie rozdziela bitu wielofunkcyjności. Testy `tests/test_pci.c` nie obejmują wartości Header Type.
 
-## 4. Stronicowanie i mapowania
+Dla przyszłej warstwy PCI należy rozdzielić trzy pojęcia:
+1. surowy bajt Header Type — zachowany bez utraty bitów;
+2. znormalizowany kod układu — `raw & 0x7F`;
+3. flaga wielofunkcyjności — `(raw & 0x80) != 0`.
 
-Potwierdzone:
-- builder kontroluje wyrównanie, kanoniczność adresów, fizyczny limit, NX i W^X;
-- wykrywa sprzeczne aliasy fizyczne oraz konflikty atrybutów cache;
-- waliduje wpisy pośrednie tablic, odrzucając m.in. duże strony, wskaźniki poza pulę, samoodwołania i cykle;
-- mapowanie zakresu odbywa się strona po stronie; błąd późniejszej strony może pozostawić wcześniejsze wpisy w nieaktywnym zestawie;
-- ścieżka jądra odrzuca cały nieaktywny zestaw po błędzie budowania;
-- testy obejmują częściowe mapowanie, wyczerpanie puli, aliasy, W^X, MMIO UC i granice PML4.
+Nieznany lub zarezerwowany kod układu nie może być automatycznie interpretowany jako typ 0. Należy oznaczyć układ jako nieobsługiwany i nie wykonywać zależnych od typu odczytów BAR. Zachowanie surowego pola w rekordzie nie wymaga zmiany ABI, jeśli normalizacja będzie wykonywana lokalnie przez przyszły kod.
 
-**Istotne ograniczenie:** VGK przygotowuje nieaktywne tablice stron. Zwykła ścieżka nie ładuje ich do CR3 i nie zmienia aktywnego mapowania. Test odczytu/stabilności CR0/CR3/CR4/EFER w QEMU nie dowodzi aktywacji tablic VGK.
+#### 9.17.4. Kompletność enumeracji i ciche pominięcia
 
-## 5. Kolizje obiektów startowych, framebuffer i APIC/MMIO
+Aktualny `vgk_uefi_pci_enumerate()` otrzymuje listę uchwytów PCI I/O przez `LocateHandleBuffer()`, a następnie dla każdego uchwytu:
+- wywołuje `HandleProtocol()`;
+- odczytuje identyfikację i lokalizację;
+- w przypadku błędu `HandleProtocol`, pustego wskaźnika protokołu albo błędu `vgk_uefi_pci_read_identity()` wykonuje `continue`.
 
-Walidacja struktury startowej sprawdza m.in. nakładanie puli tablic stron z jądrem, mapą pamięci, strukturą startową i framebufferem. Brakuje analogicznego, kompletnego walidatora wszystkich istotnych par: framebuffer–segment jądra, framebuffer–mapa, framebuffer–boot info, framebuffer–ACPI, framebuffer–APIC oraz ACPI–pula.
+Takie pominięcie nie zwiększa licznika błędów i nie zmienia wyniku końcowego. Jeżeli co najmniej jeden uchwyt zostanie pominięty, a pozostałe zostaną poprawnie odczytane, funkcja może zwrócić sukces i niepełny inwentarz bez jawnego oznaczenia niekompletności.
 
-`vgk_paging_ranges_build()` dodaje zakresy obiektów do planu mapowania, ale nie porównuje każdego nowego obiektu ze wszystkimi wcześniej dodanymi zakresami. Późniejsze sprawdzanie aliasów może wykryć część konfliktów i przerwać budowanie, lecz nie zastępuje wczesnego walidatora kolizji obiektów.
+Przekroczenie pojemności wyjściowej zachowuje się inaczej: funkcja ustawia wynik -2, zwalnia bufor uchwytów i zwraca liczbę rekordów już zapisanych. Jest to częściowy inwentarz, ale interfejs nie dostarcza osobnego pola `truncated` ani licznika pominiętych funkcji. Błąd FreePool powoduje wyzerowanie rekordów i count=0 — ten przypadek jest fail-closed, ale nie rozwiązuje problemu cichych pominięć.
 
-APIC/MMIO:
-- walidacja MADT i APIC_BASE MSR sprawdza zgodność adresów, limity, wyrównanie, duplikaty i nakładanie zakresów APIC;
-- zakresy APIC muszą być sklasyfikowane w mapie pamięci jako MMIO albo RESERVED, a nie zwykły RAM;
-- mapowania APIC są planowane jako RW, NX i UC;
-- istnieją testy negatywne m.in. dla adresu poza limitem, RAM zamiast MMIO, niepełnego deskryptora i konfliktów cache.
+Ponieważ źródłem listy są uchwyty protokołu UEFI, a nie własny skaner magistrali VGK, brak uchwytu w zwróconej liście nie dowodzi sam w sobie braku fizycznej funkcji PCI. Raport nie może przedstawiać tej listy jako dowodu kompletnego wykrycia całej topologii PCI.
 
-Brakuje pełnych testów integracyjnych kolizji APIC z framebufferem, ACPI, segmentami jądra, pulą i odziedziczonymi mapowaniami firmware. Nie potwierdzono błędu aktywnego mapowania; nowe tablice nie są aktywowane.
+#### 9.17.5. Wymagania dla przyszłej implementacji
 
-## 6. PAT/MTRR i efektywne typy pamięci
+Przed użyciem Header Type do wyboru rejestrów i BAR należy:
+- zachować surowy bajt, ale porównywać znormalizowany kod `raw & 0x7F`;
+- osobno udostępnić znacznik wielofunkcyjności bitu 7;
+- jawnie obsłużyć typy 0, 1 i 2 zgodnie z sekcją 9.16;
+- odrzucać nieznane/zarezerwowane typy bez odczytów specyficznych dla typu;
+- nie zakładać, że bit wielofunkcyjności oznacza, iż wszystkie funkcje 0..7 istnieją;
+- odróżniać błąd odczytu pojedynczego uchwytu od braku urządzenia;
+- raportować liczbę uchwytów wejściowych, liczbę rekordów poprawnych, liczbę pominiętych z powodu błędu oraz stan obcięcia listy;
+- nie publikować wyniku jako kompletnego, jeżeli wystąpiło pominięcie albo obcięcie;
+- zachować obecne zachowanie fail-closed dla błędu zwalniania bufora firmware.
 
-Kod odczytuje IA32_PAT i sprawdza, czy wpis PAT index 3 ma typ UC dla mapowań MMIO. Nie sprawdza analogicznie, czy index 0 ma oczekiwany typ WB, mimo że zwykłe mapowania RAM bez PCD/PWT wybierają index 0. MTRR nie jest odczytywany ani walidowany.
+Nie przesądza się teraz, czy kompletność ma być dodana jako nowe pola ABI, osobny status inwentarza czy oddzielny raport diagnostyczny. To wymaga osobnego projektu zgodnego z dokumentem nadrzędnym i kontraktem wersjonowanego protokołu startowego.
 
-To luka walidacji założeń o efektywnym typie pamięci, a nie potwierdzony błąd aktywnego mapowania. Przed aktywacją nowych tablic należy określić i przetestować współdziałanie PAT/MTRR dla RAM, framebufferu i MMIO.
+#### 9.17.6. Wymagania testowe
 
-## 7. GDT, IDT, TSS, IST i odziedziczony stan firmware
+Przyszłe testy powinny obejmować:
+- surowe Header Type 0x00, 0x01 i 0x02;
+- wartości 0x80, 0x81 i 0x82, gdzie bit 7 jest ustawiony, a kod układu pozostaje odpowiednio 0, 1 i 2;
+- zarezerwowane kody układu, np. 0x03 i 0x7F, zarówno z bitem 7 wyzerowanym, jak i ustawionym;
+- potwierdzenie, że surowa wartość pozostaje zachowana;
+- potwierdzenie, że normalizacja usuwa wyłącznie bit 7;
+- potwierdzenie, że nieznany typ nie uruchamia odczytów BAR;
+- błąd HandleProtocol dla jednego z kilku uchwytów;
+- nieprawidłowy wskaźnik protokołu dla pojedynczego uchwytu;
+- błąd odczytu konfiguracji i błąd GetLocation dla pojedynczego uchwytu;
+- poprawny odczyt pozostałych uchwytów przy jednoczesnym oznaczeniu inwentarza jako niekompletnego;
+- przekroczenie pojemności i jednoznaczne oznaczenie wyniku jako obciętego;
+- błąd FreePool, który nadal zeruje rekordy i count.
 
-VGK przygotowuje własne GDT, TSS, IDT, IDTR i cztery oddzielne stosy IST (po 16 KiB): dla double fault, NMI, machine check i page fault. Segment ELF RW obejmuje własne struktury, a builder mapuje segmenty jądra z uprawnieniami wynikającymi z ELF. Testy struktur sprawdzają m.in. selektory, deskryptory, wyrównanie, rozmiary i brak nakładania stosów.
+Testy muszą sprawdzać zarówno zawartość rekordów, jak i metadane kompletności. Sama asercja `count > 0` nie może być traktowana jako dowód kompletnego inwentarza.
 
-W zwykłej ścieżce nie stwierdzono wykonania `LGDT`, `LTR` ani `LIDT`; własne struktury pozostają nieaktywne. Nie znaleziono również odczytu aktywnych GDTR/IDTR/TR przez `SGDT`, `SIDT`, `STR`.
+#### 9.17.7. Status i decyzja
 
-Przed aktywacją CR3 należy:
-- odczytać i zweryfikować aktywne GDTR, IDTR i selektor TR;
-- zweryfikować deskryptor aktywnego TSS oraz zakresy wszystkich stron;
-- pamiętać, że SGDT/SIDT podają adresy liniowe, które trzeba bezpiecznie przetłumaczyć przez aktualne tablice;
-- zachować dostępność struktur firmware aż do bezpiecznego przełączenia;
-- uwzględnić NMI i wyjątki, których samo CLI nie wyłącza.
+- Potwierdzono, że aktualny kod zapisuje surowy bajt Header Type, w tym bit 7.
+- Potwierdzono, że test UEFI PCI wymaga zachowania wartości 0x81.
+- Potwierdzono, że aktualny walidator rekordu nie sprawdza kodu Header Type.
+- Nie znaleziono obecnie użycia Header Type do odczytu BAR ani wyboru układu nagłówka.
+- Potwierdzono, że błędy HandleProtocol i odczytu pojedynczej funkcji są cicho pomijane, bez licznika i bez flagi niekompletności.
+- Potwierdzono, że przekroczenie pojemności zwraca częściowy wynik z kodem -2, ale nie ma osobnego pola stanu obcięcia.
+- Potwierdzono, że błąd FreePool zeruje częściowy inwentarz i count.
+- Nie zmieniono kodu, ABI, testów, wersji protokołu startowego ani zachowania uruchamiania.
 
-Brak tych funkcji jest luką implementacyjną przed przyszłą aktywacją, nie błędem już wykonywanego przejścia.
+**Decyzja audytowa:** surowy bajt Header Type należy zachować, a przyszła logika musi osobno maskować kod układu i bit wielofunkcyjności. Nieznane typy pozostają nieobsługiwane. Inwentarz PCI nie może być przedstawiany jako kompletny, jeśli część uchwytów pominięto lub wynik został obcięty. Aktualny kod ma lukę raportowania kompletności, ale ta sekcja jej nie naprawia.
 
-## 8. Dostęp do pamięci firmware i czas życia danych startowych
+**Źródła wykorzystane w sekcji 9.17:**
+- UEFI Specification 2.10, rozdział 14 — interfejs PCI I/O i `GetBarAttributes()`: https://uefi.org/specs/UEFI/2.10/14_Protocols_PCI_Bus_Support.html
+- OSDev Wiki, PCI — wspólne pola nagłówka, podział Header Type na kod układu i bit wielofunkcyjności oraz layouty typów 0/1/2: https://wiki.osdev.org/PCI
+- PCI Base Specification 2.3 — opis Header Type: bity 6:0 określają układ, bit 7 oznacza wielofunkcyjność: https://www.scribd.com/document/1098467261/PCI-Base-Specification-Revision2-3-pdf
 
-Alokator stron fizycznych nie zapewnia sam z siebie liniowego mapowania dowolnego adresu fizycznego. Nie wolno zakładać, że dowolny adres fizyczny można bezpiecznie dereferencjonować po ExitBootServices ani że firmware mapuje całą pamięć tożsamościowo.
 
-Po ExitBootServices VGK nie może korzystać z usług startowych UEFI. Przed przyszłą aktywacją CR3 trzeba jawnie wykazać dostępność wszystkich potrzebnych danych i struktur przez aktualne mapowania. Gdy dostępność nie jest potwierdzona, przygotowanie przejścia ma zakończyć się kontrolowanym błędem.
+### 9.18. Funkcje wielofunkcyjne, mostki i granice kompletności topologii PCI
 
-Lądownik zmienia stos na własny stos jądra. Pełne mapowanie obrazu lądownika nie jest potrzebne, jeśli jego kod nie jest już używany, ale dane startowe i mapa pamięci muszą pozostać dostępne zgodnie z kontraktem. Brakuje pełnego, jawnego kontraktu czasu życia wszystkich danych lądownika po przekazaniu sterowania.
+#### 9.18.1. Reguła funkcji 0 i funkcji 1–7
 
-## 9. PCI — wynik kontynuowanego audytu
+PCI definiuje numer urządzenia i numer funkcji jako odrębne części adresu BDF. Funkcja 0 jest wymagana dla istniejącego urządzenia. Bit 7 pola Header Type funkcji 0 wskazuje, czy urządzenie jest wielofunkcyjne. Jeśli bit jest wyzerowany, standardowa enumeracja nie musi sprawdzać funkcji 1–7. Jeśli bit jest ustawiony, należy sprawdzić wszystkie numery funkcji 1–7.
 
-### 9.1 Co istnieje
+Nie wolno kończyć sprawdzania po pierwszej nieobecnej funkcji. Specyfikacja dopuszcza dowolne numery zaimplementowanych funkcji; przykładowo mogą istnieć funkcje 0, 1 i 7, podczas gdy funkcje 2–6 nie istnieją. Nie wolno więc stosować założenia, że funkcje muszą tworzyć ciąg bez luk.
 
-- `VGK_PCI_DEVICE` przechowuje segment, magistralę, urządzenie, funkcję, identyfikatory producenta i urządzenia, rewizję, klasę, podklasę, interfejs programowy i typ nagłówka.
-- `vgk_pci_device_is_valid()` odrzuca rekord pusty, numer urządzenia większy niż 31, funkcję większą niż 7 i identyfikator producenta `0xFFFF`.
-- Klasyfikator rozpoznaje m.in. pamięć masową, sieć, obraz, multimedia, mostki, magistrale szeregowe i USB.
-- Lądownik UEFI lokalizuje uchwyty protokołu PCI I/O i odczytuje przestrzeń konfiguracji przez metodę `Pci.Read`; pobiera też segment/BDF przez `GetLocation`.
-- Odczytywane jest 16 DWORD-ów (pierwsze 64 bajty) przestrzeni konfiguracji. Kod wyodrębnia identyfikatory i podstawowe pola nagłówka.
-- Inwentarz ma limit 128 rekordów. Przy przekroczeniu pojemności zwracany jest stan obcięcia; uchwyty firmware są zwalniane przez FreePool.
-- Do jądra trafiają wyłącznie znormalizowane rekordy. Uchwytów i wskaźników protokołu UEFI nie przekazuje się do jądra.
-- `VGK_BOOT_INFO` sprawdza liczbę i rozmiar rekordów, BDF, nieobecny identyfikator, powtórzone adresy funkcji, flagę obcięcia i wyzerowanie niewykorzystanych rekordów.
-- Jądro raportuje obecność lub brak inwentarza PCI; w sprawdzonej ścieżce nie konfiguruje urządzeń ani nie uruchamia sterowników.
+Nie należy też utożsamiać bitu wielofunkcyjności z gwarancją, że wszystkie osiem funkcji istnieje. Jest to informacja o charakterze urządzenia, a nie licznik funkcji.
 
-### 9.2 Granica po ExitBootServices i czego obecny etap nie robi
+#### 9.18.2. Co robi aktualny enumerator VGK
 
-- Enumeracja jest wykonywana w lądowniku przed ExitBootServices. Do protokołu startowego trafiają wyłącznie rekordy znormalizowane; uchwyty i wskaźniki protokołu firmware nie są przekazywane.
-- W sprawdzonych modułach ACPI (`src/acpi.c`, `include/vgk_acpi.h`) nie znaleziono obsługi tabeli MCFG ani mapowania ECAM. W jądrze (`src/kernel_native.c`) inwentarz jest jedynie raportowany diagnostycznie; nie znaleziono własnego mechanizmu dostępu do przestrzeni konfiguracji PCI po ExitBootServices.
-- W konsekwencji obecny etap nie zapewnia jądru bieżącego odczytu ani konfiguracji PCI po wyjściu z usług startowych UEFI. To ograniczenie zakresu, zgodne z planem etapowania, a nie potwierdzony błąd.
+Aktualny kod `boot/uefi/uefi_pci.c` nie implementuje algorytmu skanowania BDF:
+- nie rozpoczyna od funkcji 0 każdego numeru urządzenia;
+- nie odczytuje funkcji 1–7 na podstawie bitu wielofunkcyjności;
+- nie wykonuje własnych cykli konfiguracji PCI dla brakujących uchwytów;
+- pobiera listę uchwytów protokołu PCI I/O przez `LocateHandleBuffer()`;
+- dla każdego otrzymanego uchwytu wywołuje `HandleProtocol()`, odczytuje 16 DWORD-ów konfiguracji i pobiera BDF przez `GetLocation()`;
+- zapisuje każdy poprawny rekord niezależnie od numeru funkcji, ale nie porównuje funkcji 0 z funkcjami 1–7 ani nie raportuje luk.
 
-Obecny etap celowo:
-- nie zapisuje do rejestrów konfiguracyjnych PCI;
-- nie zmienia BAR, MSI/MSI-X ani ustawień zasilania;
-- nie mapuje BAR jako MMIO;
-- nie uruchamia DMA;
-- nie odczytuje łańcucha rozszerzonych możliwości PCI Express;
-- nie dopasowuje i nie uruchamia sterowników.
+Wynik jest zatem inwentarzem funkcji udostępnionych przez firmware jako uchwyty PCI I/O, a nie wynikiem niezależnego, kontrolowanego przez VGK skanowania wszystkich możliwych adresów BDF. Jeśli firmware nie udostępni uchwytu dla funkcji, aktualny kod nie wykryje jej samodzielnie.
 
-To jest zgodne z planem wykrywania PCI: pierwszy etap ma być inwentaryzacją tylko do odczytu. Samo odczytanie 16 DWORD-ów obejmuje bajty, w których znajdują się podstawowe rejestry BAR, ale aktualny kod nie dekoduje ich ani nie używa do mapowania.
+#### 9.18.3. Mostki PCI–PCI i magistrale wtórne
 
-### 9.3 Testy i luka wymagająca poprawy
+W nagłówku typu 1 rejestr DWORD pod offsetem konfiguracji `0x18` zawiera Primary Bus Number, Secondary Bus Number i Subordinate Bus Number. Pola te opisują magistralę nadrzędną, bezpośrednio podłączoną magistralę wtórną oraz najwyższy numer magistrali znajdującej się za mostkiem.
 
-Workflow `.github/workflows/uefi-stage0.yml` jawnie uruchamia zarówno `make pci-test`, jak i `make uefi-pci-test`. Zatem oba zestawy testów są częścią automatycznej ścieżki UEFI Stage 0, a nie tylko istniejącymi, niepodłączonymi celami Makefile. Test UEFI obejmuje odczyt tożsamości, dekodowanie BDF, enumerację dwóch urządzeń, limit pojemności, zwolnienie bufora uchwytów i błąd FreePool.
+Pełny enumerator magistrali musi kontrolować relacje tych numerów, unikać cykli i powtórnego skanowania oraz rozpoznawać granice hierarchii. Konfiguracja numerów magistral mostka może wymagać zapisu do przestrzeni konfiguracji i musi być traktowana jako osobna, jawnie zaprojektowana operacja systemowa — nie jako część obecnego etapu read-only.
 
-Nie znaleziono w tym teście przypadków błędu `HandleProtocol` ani błędu `Pci.Read` dla pojedynczej funkcji, które potwierdzałyby bezpieczne raportowanie niepełnego skanowania.
+Aktualny VGK odczytuje 16 DWORD-ów konfiguracji (zakres 0x00–0x3F), więc pobiera również DWORD pod offsetem 0x18. Nie interpretuje jednak jego zawartości i nie zapisuje numerów magistral do rekordu. Nie prowadzi własnego przejścia przez mostki ani rekurencyjnego skanowania magistral wtórnych.
 
-W `vgk_uefi_pci_enumerate()` błędy `HandleProtocol` albo odczytu tożsamości pojedynczego urządzenia są pomijane przez `continue`. Jeśli pozostałe urządzenia zostaną odczytane poprawnie, funkcja może zwrócić sukces bez oznaczenia, że inwentarz jest niepełny. Odróżnia to od jawnego obcięcia listy z powodu limitu 128 rekordów.
+W konsekwencji obecny kod polega na tym, że firmware i jego sterownik magistrali PCI przygotowały dostępne uchwyty. Nie jest to dowód, że VGK samodzielnie zweryfikował topologię za mostkami.
 
-Zalecenie: w osobnym zadaniu określić jawny status niepełnego skanowania i liczbę pominiętych funkcji. Nie wolno przedstawiać niepełnego inwentarza jako kompletnego. Dodać testy błędu HandleProtocol, błędu Pci.Read, błędnej lokalizacji i mieszanych wyników.
+#### 9.18.4. Granice wnioskowania o kompletności
 
-### 9.4 Szczegółowa ocena dostępu do BAR
+Należy rozdzielić następujące stany:
+1. funkcja została zwrócona jako uchwyt PCI I/O i poprawnie odczytana;
+2. uchwyt został zwrócony, ale odczyt lub HandleProtocol zakończył się błędem;
+3. funkcja nie ma uchwytu w zwróconym zestawie;
+4. enumeracja zakończyła się z powodu limitu pojemności;
+5. firmware nie udostępnił lub nie zainicjalizował dalszej części topologii.
 
-Odczytane 16 DWORD-ów konfiguracji obejmuje pierwsze 64 bajty standardowej przestrzeni konfiguracji, w tym rejestry BAR, ale `vgk_uefi_pci_read_identity()` wykorzystuje wyłącznie DWORD-y z identyfikatorami, klasą i typem nagłówka. Wartości BAR nie są zapisywane do inwentarza ani walidowane.
+Obecna funkcja enumerująca rozróżnia błąd sprzątania oraz przekroczenie pojemności, ale cicho pomija błędy pojedynczych uchwytów i nie dostarcza metadanych kompletności. Brak uchwytu nie pozwala ustalić, czy funkcja fizycznie nie istnieje, czy nie została udostępniona przez firmware.
 
-Nagłówek `VGK_EFI_PCI_IO_PROTOCOL` deklaruje tylko metodę `Pci.Read`, metodę `Pci.Write` oraz `GetLocation`. Zachowuje sześć nieinterpretowanych slotów pomiędzy `Pci` a `GetLocation`, z asercjami ABI dla offsetów 32 i 96. Nie deklaruje ani nie wywołuje `GetBarAttributes`. Nie ma też w strukturze startowej VGK pól na znormalizowane zasoby BAR.
+W aktualnym zakresie nie można zatem deklarować, że inwentarz jest pełnym wykryciem wszystkich funkcji i magistral PCI/PCIe. Można stwierdzić wyłącznie, że jest to lista poprawnie odczytanych uchwytów PCI I/O, które firmware zwróciło w danym przebiegu, z zastrzeżeniem cichych pominięć i limitu pojemności.
 
-W konsekwencji obecny kod nie ustala baz, rozmiarów ani atrybutów przydzielonych BAR. Nie można na jego podstawie stwierdzić, że jakikolwiek zakres BAR jest bezpieczny do mapowania. Nie należy ustalać rozmiaru BAR przez zapis all-ones do rejestru — byłaby to modyfikacja konfiguracji urządzenia i wykracza poza etap tylko do odczytu.
+#### 9.18.5. Wymagania dla przyszłego kierunku
 
-**Zalecana bezpieczna droga:** rozszerzyć odczyt ABI protokołu UEFI o prawidłowo zweryfikowaną metodę `GetBarAttributes` i użyć jej do odczytu przydzielonych zasobów, bez wywoływania `Pci.Write` ani metod DMA. Zweryfikować deskryptory zasobów, zwolnienie buforów zwróconych przez firmware, indeksy BAR dozwolone dla danego typu nagłówka oraz wszystkie przepełnienia i granice fizyczne. Jeśli firmware nie udostępnia wiarygodnych atrybutów/zakresu, oznaczyć BAR jako nierozpoznany i nie mapować go. Samo odczytanie surowego rejestru BAR nie daje długości zasobu.
+Przed deklarowaniem pełnej enumeracji topologii należy wybrać i opisać jeden z dwóch modeli:
+- **Model oparty na firmware:** traktować uchwyty UEFI PCI I/O jako źródło inwentarza, ale dodać jawny status kompletności, liczniki błędów i ograniczenia wynikające z firmware. Nie twierdzić, że VGK samodzielnie przeskanował magistrale.
+- **Model własnego skanera VGK:** zaprojektować własny, kontrolowany interfejs odczytu konfiguracji PCI, algorytm BDF, obsługę funkcji wielofunkcyjnych oraz bezpieczne przejście przez mostki. Konieczne będzie również określenie, kto i kiedy przydziela numery magistral wtórnych. Nie wolno wykonywać zapisów konfiguracyjnych bez odrębnej akceptacji i projektu.
 
-### 9.5 Uściślenie statusu niepełnego skanowania
+Niezależnie od modelu wymagane są:
+- funkcja 0 jako punkt rozpoznania urządzenia;
+- sprawdzanie funkcji 1–7 tylko wtedy, gdy bit 7 Header Type funkcji 0 jest ustawiony;
+- sprawdzanie wszystkich numerów 1–7 bez przerywania po pierwszej luce;
+- walidacja BDF i wykrywanie duplikatów;
+- jawne rozróżnienie nieobecnej funkcji, błędu odczytu i braku uchwytu;
+- jawne oznaczenie wyniku obciętego i niekompletnego;
+- kontrola zakresu i spójności Primary/Secondary/Subordinate Bus Number dla mostków;
+- ochrona przed cyklami, ponownym odwiedzaniem magistral i niespójną hierarchią;
+- testy funkcji 0 + 1 + 7, funkcji 0 + 4, urządzenia jednofunkcyjnego oraz funkcji nieobecnych;
+- testy mostków z poprawnymi i niepoprawnymi numerami magistral, zagnieżdżonych mostków i powtórzonych zakresów;
+- brak zapisu do konfiguracji i brak skanowania poza uchwytami firmware w aktualnym etapie.
 
-Kod enumeracji pomija funkcję, gdy `HandleProtocol` zawiedzie, wskaźnik protokołu jest pusty albo `vgk_uefi_pci_read_identity()` zwróci błąd. W takich przypadkach nie ustawia osobnej flagi ani licznika pominiętych funkcji. Jeżeli pozostałe funkcje zostaną odczytane, funkcja może zwrócić sukces z niepełnym inwentarzem. Obecny test `tests/test_uefi_pci.c` sprawdza poprawne odczyty dwóch urządzeń, ograniczenie pojemności i błąd `FreePool`, ale nie symuluje błędu `HandleProtocol` ani `Pci.Read`. Zatem ryzyko niepełnego skanu jest potwierdzone inspekcją kodu, natomiast zachowanie tych konkretnych ścieżek nie ma testu negatywnego.
+#### 9.18.6. Status i decyzja
 
-### 9.6 Następny etap PCI
+- Potwierdzono, że standard PCI wymaga funkcji 0 i dopuszcza dowolne numery pozostałych funkcji 1–7.
+- Potwierdzono, że bit wielofunkcyjności funkcji 0 jest sygnałem do sprawdzania funkcji 1–7, a nie licznikiem istniejących funkcji.
+- Potwierdzono, że aktualny VGK nie skanuje BDF samodzielnie i nie stosuje algorytmu funkcji 0 → 1–7.
+- Potwierdzono, że aktualny VGK pobiera uchwyty PCI I/O zwrócone przez firmware i odczytuje rekordy dla uchwytów, które przejdą walidację.
+- Potwierdzono, że aktualny kod pobiera DWORD pod offsetem 0x18, lecz nie interpretuje numerów magistral mostka i nie prowadzi własnego skanowania magistral wtórnych.
+- Potwierdzono, że brak uchwytu nie jest równoznaczny z dowodem nieistnienia funkcji.
+- Nie zmieniono kodu, ABI, testów, wersji protokołu startowego ani zachowania uruchamiania.
 
-Przed jakąkolwiek obsługą urządzeń zaprojektować osobny, tylko do odczytu etap dekodowania przydzielonych BAR:
-1. rozpoznawanie nagłówków typu 0 i 1 oraz prawidłowych BAR 32-bit/64-bit;
-2. kontrola wyrównania, zakresu, przepełnienia i limitu fizycznego;
-3. klasyfikacja I/O, MMIO i prefetchable bez zapisywania do konfiguracji;
-4. kontrola kolizji z mapą UEFI, RAM, firmware, framebufferem, APIC, ACPI, pulą stron i segmentami jądra;
-5. jawny status zakresów nieznanych lub niejednoznacznych.
+**Decyzja audytowa:** aktualną enumerację należy opisywać jako inwentarz uchwytów PCI I/O udostępnionych przez firmware, a nie jako niezależne, kompletne skanowanie topologii PCI. Pełny skaner BDF i przechodzenie przez mostki pozostają osobnym, przyszłym projektem. Do czasu jego zatwierdzenia nie wolno deklarować kompletnego wykrycia funkcji i magistral.
 
-Ustalanie rozmiaru BAR przez zapis wzorca do rejestru jest operacją modyfikującą konfigurację i nie należy do etapu tylko do odczytu. Wymaga odrębnej decyzji projektowej, kontroli bezpieczeństwa i testów; nie wykonywać tego w ramach obecnego skanera.
+**Źródła wykorzystane w sekcji 9.18:**
+- PCI Local Bus Specification 2.1, opis funkcji wielofunkcyjnych i obowiązkowej funkcji 0: https://www.bitsavers.org/pdf/pciSIG/PCI_Local_Bus_Specification_2.1_199506.pdf
+- PCI Local Bus Specification 2.3, opis pola Header Type i reguł funkcji wielofunkcyjnych: https://fricas.org/~p-wyk4/so/pci23.pdf
+- OSDev Wiki, PCI — opis funkcji wielofunkcyjnych, typów nagłówków i pól mostka: https://wiki.osdev.org/Pci
+- PCI Base Specification 2.3 — opis numerów magistral za mostkiem i semantyki Primary/Secondary/Subordinate: https://www.scribd.com/document/1098467261/PCI-Base-Specification-Revision2-3-pdf
+
+
+
+### 9.19. Rola sterownika magistrali UEFI w tworzeniu uchwytów PCI i granice gwarancji
+
+#### 9.19.1. Co gwarantuje LocateHandleBuffer
+
+`LocateHandleBuffer(ByProtocol, gEfiPciIoProtocolGuid, ...)` zwraca uchwyty znajdujące się w bazie uchwytów UEFI, które w chwili wywołania obsługują wskazany protokół. Funkcja nie wykonuje cykli konfiguracji PCI, nie odczytuje samodzielnie BDF i nie skanuje magistral ani mostków. Jest to wyszukanie istniejących uchwytów, a nie mechanizm enumeracji sprzętu.
+
+Dla aktualnego `vgk_uefi_pci_enumerate()` oznacza to, że jego wejściowy zbiór jest migawką uchwytów PCI I/O widocznych w bazie UEFI w chwili wywołania. VGK nie może na podstawie samego sukcesu tej funkcji wnioskować, że wszystkie fizyczne funkcje PCI zostały wykryte. Jeżeli uchwyt nie istnieje, `LocateHandleBuffer` go nie zwróci; jeżeli protokół nie został jeszcze zainstalowany lub urządzenie nie zostało uruchomione przez sterownik magistrali, uchwytu również może nie być.
+
+Jeżeli żaden uchwyt nie pasuje, UEFI zwraca `EFI_NOT_FOUND`. Bufor zwrócony przez usługę należy zwolnić przez `FreePool`. W aktualnym kodzie obsługa statusu wywołania LocateHandleBuffer kończy się błędem dla statusu EFI_ERROR; nie jest to interpretowane jako potwierdzenie braku sprzętu, tylko jako brak dostępnego inwentarza w tym przebiegu.
+
+#### 9.19.2. Obowiązki sterownika magistrali PCI według UEFI
+
+UEFI Specification 2.10, rozdział 14.3, opisuje model, w którym sterownik magistrali PCI zarządza kontrolerem hosta i mostkami głównymi. Ma odkryć kontrolery PCI na magistralach głównych, a następnie utworzyć uchwyt urządzenia dla każdego znalezionego kontrolera i zainstalować na nim Device Path Protocol oraz PCI I/O Protocol. Obejmuje to również kontrolery będące mostkami PCI–PCI.
+
+Specyfikacja wyjaśnia, że logiczna hierarchia uchwytów jest spłaszczana: urządzenia położone fizycznie za mostkami są reprezentowane jako uchwyty PCI I/O w bazie UEFI, a mostki również otrzymują własne uchwyty. Zatem poprawnie uruchomiony sterownik magistrali PCI może udostępnić VGK uchwyty urządzeń znajdujących się na magistralach wtórnych bez konieczności wykonywania przez lądownik VGK własnego rekurencyjnego skanowania magistral.
+
+Istotne ograniczenie specyfikacji: sam proces enumeracji PCI jest zależny od platformy i chipsetu. UEFI wymaga, aby enumeracja została wykonana przed uruchomieniem sterownika magistrali PCI albo jako część jego implementacji, ale nie definiuje jednego, uniwersalnego algorytmu skanowania dla wszystkich platform. Z tego powodu nie wolno przenosić zachowania konkretnej implementacji EDK II na wszystkie firmware UEFI.
+
+#### 9.19.3. Potwierdzenie w implementacji EDK II
+
+Przejrzany kod EDK II `MdeModulePkg/Bus/Pci/PciBusDxe/PciEnumeratorSupport.c` potwierdza typowy model enumeracji:
+- `PciPciDeviceInfoCollector()` przechodzi po numerach urządzeń 0–31 na wskazanej magistrali;
+- sprawdza funkcje 0–7, używając odczytu obecności urządzenia;
+- po odczytaniu funkcji 0 bez ustawionego bitu wielofunkcyjności pomija dalsze funkcje tego urządzenia;
+- gdy funkcja 0 wskazuje urządzenie wielofunkcyjne, przechodzi po pozostałych numerach funkcji, nie kończąc na pierwszej nieobecnej funkcji;
+- po wykryciu mostka PCI–PCI lub CardBus odczytuje numer magistrali wtórnej i rekurencyjnie uruchamia zbieranie informacji dla magistrali za mostkiem;
+- kontroluje podstawowe warunki numeracji magistrali, w tym to, by numer magistrali wtórnej nie powodował cofnięcia do już skanowanej magistrali w tej ścieżce.
+
+W kodzie EDK II istnieje także opcjonalna polityka `PcdPciScanFuncIfFunc0Absent` dla wybranych topologii wirtualnych, w których hiperwizor może udostępnić funkcję niezerową bez funkcji 0. Domyślna ścieżka dla fizycznych platform przechodzi do następnego urządzenia, gdy funkcja 0 nie istnieje. To dodatkowo pokazuje, że szczegóły enumeracji mogą zależeć od konfiguracji platformy.
+
+To potwierdzenie dotyczy konkretnej implementacji EDK II i nie stanowi dowodu, że firmware danego komputera VGK używa EDK II, ma identyczną konfigurację ani że enumeracja zakończyła się bez błędów.
+
+#### 9.19.4. Znaczenie dla obecnego VGK
+
+Aktualny VGK pobiera listę uchwytów PCI I/O i odczytuje każdy rekord, który przejdzie `HandleProtocol()`, odczyt konfiguracji i `GetLocation()`. Nie wywołuje w tej ścieżce własnego skanera BDF ani rekurencyjnego przejścia przez mostki. Nie weryfikuje też niezależnie, czy sterownik magistrali PCI UEFI został połączony z każdym kontrolerem hosta i czy zakończył enumerację.
+
+W konsekwencji:
+- jeśli firmware wcześniej poprawnie uruchomiło sterownik PCI i utworzyło uchwyty wszystkich wykrytych kontrolerów, lista VGK może obejmować również urządzenia za mostkami;
+- jeśli enumeracja firmware jest niepełna, nie została jeszcze uruchomiona, została ograniczona przez platformę albo nie utworzyła uchwytu dla danego urządzenia, aktualny VGK nie uzupełni braków samodzielnie;
+- `LocateHandleBuffer()` nie jest dowodem pełnej topologii ani dowodem, że wszystkie mostki i magistrale wtórne zostały odwiedzone;
+- brak uchwytu pozostaje stanem niejednoznacznym: nie oznacza automatycznie braku fizycznej funkcji PCI.
+
+Nie stwierdzono w tej analizie, że aktualny VGK musi już implementować własny skaner magistral. Obecny etap może pozostać inwentaryzacją tylko do odczytu opartą na uchwytach UEFI, pod warunkiem jawnego ograniczenia deklaracji kompletności i raportowania błędów pominiętych uchwytów opisanych w sekcjach 9.17–9.18.
+
+#### 9.19.5. Wymagania i testy przed deklaracją kompletności
+
+Przed uznaniem inwentarza za kompletny należy określić, czy VGK:
+1. polega na enumeracji wykonanej przez firmware, czy wymaga jawnego uruchomienia/połączenia sterownika magistrali PCI;
+2. sprawdza, czy enumeracja magistrali PCI została zakończona przed pobraniem listy uchwytów;
+3. odróżnia `EFI_NOT_FOUND` od błędów usług firmware i od poprawnego, lecz pustego wyniku;
+4. wykrywa zmianę bazy uchwytów lub hot-plug, jeśli inwentarz ma być aktualny po pierwszej migawce;
+5. raportuje liczbę uchwytów zwróconych przez firmware, poprawnie odczytanych, pominiętych z błędem i obciętych przez limit;
+6. testuje topologię z urządzeniem za jednym mostkiem oraz zagnieżdżonymi mostkami;
+7. testuje urządzenie wielofunkcyjne z lukami w numerach funkcji, np. 0, 1 i 7;
+8. testuje sytuację, w której sterownik magistrali nie udostępnia jeszcze uchwytów albo enumeracja zwraca błąd.
+
+Testy QEMU/OVMF powinny potwierdzać zachowanie konkretnego obrazu firmware używanego w CI. Nie zastępują testów na różnych fizycznych platformach i firmware. Nie wolno na tej podstawie deklarować uniwersalnej kompletności na wszystkich komputerach.
+
+#### 9.19.6. Status i decyzja
+
+- Potwierdzono w UEFI 2.10, że `LocateHandleBuffer(ByProtocol)` zwraca uchwyty, które już obsługują dany protokół; nie wykonuje samodzielnej enumeracji PCI.
+- Potwierdzono, że model sterownika magistrali PCI UEFI przewiduje uchwyt i PCI I/O Protocol dla każdego kontrolera znalezionego przez sterownik, także mostków.
+- Potwierdzono, że UEFI pozostawia szczegóły enumeracji PCI zależne od platformy; nie gwarantuje identycznego algorytmu na każdym firmware.
+- Potwierdzono w EDK II rekurencyjne skanowanie magistral za mostkami oraz sprawdzanie funkcji 1–7 zależnie od bitu wielofunkcyjności funkcji 0.
+- Potwierdzono, że aktualny VGK konsumuje uchwyty UEFI i nie weryfikuje niezależnie kompletności wcześniejszej enumeracji firmware.
+- Nie zmieniono kodu, ABI, testów, wersji protokołu startowego ani zachowania uruchamiania.
+
+**Decyzja audytowa:** aktualny model VGK może wykorzystywać uchwyty PCI I/O utworzone przez sterownik magistrali UEFI, także dla urządzeń za mostkami, ale nie może utożsamiać listy uchwytów z gwarancją pełnej enumeracji całej topologii. Do czasu wdrożenia jawnej kontroli kompletności i określenia polityki uruchamiania sterownika magistrali wynik należy opisywać jako migawkę urządzeń udostępnionych przez firmware.
+
+**Źródła wykorzystane w sekcji 9.19:**
+- UEFI Specification 2.10, rozdział 14.3.5–14.3.7 — model sterownika magistrali PCI, tworzenie uchwytów i platformowo zależna enumeracja: https://uefi.org/specs/UEFI/2.10/14_Protocols_PCI_Bus_Support.html
+- UEFI Specification 2.10, rozdział 7.3.15 — semantyka `LocateHandleBuffer()` i wyszukiwania ByProtocol: https://uefi.org/specs/UEFI/2.10/07_Services_Boot_Services.html
+- EDK II, `MdeModulePkg/Bus/Pci/PciBusDxe/PciEnumeratorSupport.c` — `PciPciDeviceInfoCollector()`, skanowanie funkcji i rekurencyjne przejście przez mostki: https://github.com/tianocore/edk2/blob/master/MdeModulePkg/Bus/Pci/PciBusDxe/PciEnumeratorSupport.c
+- EDK II UEFI Driver Writer's Guide, 3.15.2 — łączenie sterownika magistrali PCI i tworzenie uchwytów potomnych: https://tianocore-docs.github.io/edk2-UefiDriverWritersGuide/draft/3_foundation/315_platform_initialization/3152_connecting_the_pci_bus.html
 
 ## 10. Wnioski i kolejność prac
 
@@ -724,188 +822,3 @@ Testy atrap potwierdzą reguły parsera i selekcji indeksów, ale nie dowiodą z
 - Linux `pci_regs.h` — definicje typów nagłówków, liczby i ograniczeń slotów BAR oraz pól nagłówka CardBus: https://github.com/torvalds/linux/blob/master/include/uapi/linux/pci_regs.h
 - OSDev PCI — układy nagłówków typów 0, 1 i 2 oraz reguła BAR 64-bit zajmującego dwa sloty: https://wiki.osdev.org/PCI
 - Texas Instruments PCI1520-EP, opis rejestru CardBus Socket/ExCA Base-Address pod offsetem 0x10: https://www.ti.com/lit/ds/symlink/pci1520-ep.pdf
-
-
-### 9.17. Zachowanie pola Header Type i kompletność inwentarza PCI
-
-#### 9.17.1. Źródło i format pola
-
-W standardowej przestrzeni konfiguracji PCI rejestr DWORD pod offsetem 0x0C zawiera:
-- bajt 0x0C — Cache Line Size;
-- bajt 0x0D — Latency Timer;
-- bajt 0x0E — Header Type;
-- bajt 0x0F — BIST.
-
-Wartość Header Type jest podzielona na:
-- bity 6:0 — kod układu nagłówka;
-- bit 7 — znacznik wielofunkcyjności (Multifunction).
-
-Kod układu wynosi 0 dla standardowego nagłówka urządzenia, 1 dla mostka PCI–PCI i 2 dla mostka CardBus. Pozostałe wartości kodu układu są zarezerwowane w klasycznym formacie PCI. Bit 7 nie jest częścią kodu typu nagłówka i musi być rozpatrywany oddzielnie.
-
-W praktyce bezpieczna normalizacja kodu typu to maskowanie bitu 7: `header_type & 0x7F`. Oryginalny bajt można zachować dla diagnostyki, ale nie wolno porównywać całej wartości z 0, 1 lub 2, jeśli bit wielofunkcyjności może być ustawiony.
-
-#### 9.17.2. Zachowanie aktualnego kodu VGK
-
-W `boot/uefi/uefi_pci.c` funkcja `vgk_uefi_pci_read_identity()` odczytuje 16 DWORD-ów konfiguracji PCI. Wartość pola Header Type pobiera z `cfg[3] >> 16` i zapisuje bezpośrednio do `VGK_PCI_DEVICE.header_type`. Oznacza to, że zachowuje cały surowy bajt, łącznie z bitem 7.
-
-Test `tests/test_uefi_pci.c` celowo ustawia bajt na 0x81 i sprawdza, że wynikowy rekord zawiera 0x81. Nie jest to samo w sobie błąd: zachowanie surowej wartości jest przydatne i zgodne z intencją testu. Błędem przyszłej logiki byłoby potraktowanie 0x81 jako nieznanego kodu nagłówka zamiast rozpoznania kodu 1 oraz osobnego znacznika wielofunkcyjności.
-
-W aktualnym kodzie nie znaleziono użycia pola `header_type` do wyboru układu rejestrów ani do odczytu BAR. Nie ma więc obecnie potwierdzonego błędu dostępu do nieprawidłowego slotu BAR z powodu tego pola. Ryzyko dotyczy przyszłej implementacji parsera i diagnostyki.
-
-#### 9.17.3. Walidacja i reprezentacja
-
-`vgk_pci_device_is_valid()` sprawdza rekord nie-NULL, zakres numeru urządzenia i funkcji oraz identyfikator Vendor ID różny od 0xFFFF. Nie sprawdza kodu Header Type ani nie rozdziela bitu wielofunkcyjności. Testy `tests/test_pci.c` nie obejmują wartości Header Type.
-
-Dla przyszłej warstwy PCI należy rozdzielić trzy pojęcia:
-1. surowy bajt Header Type — zachowany bez utraty bitów;
-2. znormalizowany kod układu — `raw & 0x7F`;
-3. flaga wielofunkcyjności — `(raw & 0x80) != 0`.
-
-Nieznany lub zarezerwowany kod układu nie może być automatycznie interpretowany jako typ 0. Należy oznaczyć układ jako nieobsługiwany i nie wykonywać zależnych od typu odczytów BAR. Zachowanie surowego pola w rekordzie nie wymaga zmiany ABI, jeśli normalizacja będzie wykonywana lokalnie przez przyszły kod.
-
-#### 9.17.4. Kompletność enumeracji i ciche pominięcia
-
-Aktualny `vgk_uefi_pci_enumerate()` otrzymuje listę uchwytów PCI I/O przez `LocateHandleBuffer()`, a następnie dla każdego uchwytu:
-- wywołuje `HandleProtocol()`;
-- odczytuje identyfikację i lokalizację;
-- w przypadku błędu `HandleProtocol`, pustego wskaźnika protokołu albo błędu `vgk_uefi_pci_read_identity()` wykonuje `continue`.
-
-Takie pominięcie nie zwiększa licznika błędów i nie zmienia wyniku końcowego. Jeżeli co najmniej jeden uchwyt zostanie pominięty, a pozostałe zostaną poprawnie odczytane, funkcja może zwrócić sukces i niepełny inwentarz bez jawnego oznaczenia niekompletności.
-
-Przekroczenie pojemności wyjściowej zachowuje się inaczej: funkcja ustawia wynik -2, zwalnia bufor uchwytów i zwraca liczbę rekordów już zapisanych. Jest to częściowy inwentarz, ale interfejs nie dostarcza osobnego pola `truncated` ani licznika pominiętych funkcji. Błąd FreePool powoduje wyzerowanie rekordów i count=0 — ten przypadek jest fail-closed, ale nie rozwiązuje problemu cichych pominięć.
-
-Ponieważ źródłem listy są uchwyty protokołu UEFI, a nie własny skaner magistrali VGK, brak uchwytu w zwróconej liście nie dowodzi sam w sobie braku fizycznej funkcji PCI. Raport nie może przedstawiać tej listy jako dowodu kompletnego wykrycia całej topologii PCI.
-
-#### 9.17.5. Wymagania dla przyszłej implementacji
-
-Przed użyciem Header Type do wyboru rejestrów i BAR należy:
-- zachować surowy bajt, ale porównywać znormalizowany kod `raw & 0x7F`;
-- osobno udostępnić znacznik wielofunkcyjności bitu 7;
-- jawnie obsłużyć typy 0, 1 i 2 zgodnie z sekcją 9.16;
-- odrzucać nieznane/zarezerwowane typy bez odczytów specyficznych dla typu;
-- nie zakładać, że bit wielofunkcyjności oznacza, iż wszystkie funkcje 0..7 istnieją;
-- odróżniać błąd odczytu pojedynczego uchwytu od braku urządzenia;
-- raportować liczbę uchwytów wejściowych, liczbę rekordów poprawnych, liczbę pominiętych z powodu błędu oraz stan obcięcia listy;
-- nie publikować wyniku jako kompletnego, jeżeli wystąpiło pominięcie albo obcięcie;
-- zachować obecne zachowanie fail-closed dla błędu zwalniania bufora firmware.
-
-Nie przesądza się teraz, czy kompletność ma być dodana jako nowe pola ABI, osobny status inwentarza czy oddzielny raport diagnostyczny. To wymaga osobnego projektu zgodnego z dokumentem nadrzędnym i kontraktem wersjonowanego protokołu startowego.
-
-#### 9.17.6. Wymagania testowe
-
-Przyszłe testy powinny obejmować:
-- surowe Header Type 0x00, 0x01 i 0x02;
-- wartości 0x80, 0x81 i 0x82, gdzie bit 7 jest ustawiony, a kod układu pozostaje odpowiednio 0, 1 i 2;
-- zarezerwowane kody układu, np. 0x03 i 0x7F, zarówno z bitem 7 wyzerowanym, jak i ustawionym;
-- potwierdzenie, że surowa wartość pozostaje zachowana;
-- potwierdzenie, że normalizacja usuwa wyłącznie bit 7;
-- potwierdzenie, że nieznany typ nie uruchamia odczytów BAR;
-- błąd HandleProtocol dla jednego z kilku uchwytów;
-- nieprawidłowy wskaźnik protokołu dla pojedynczego uchwytu;
-- błąd odczytu konfiguracji i błąd GetLocation dla pojedynczego uchwytu;
-- poprawny odczyt pozostałych uchwytów przy jednoczesnym oznaczeniu inwentarza jako niekompletnego;
-- przekroczenie pojemności i jednoznaczne oznaczenie wyniku jako obciętego;
-- błąd FreePool, który nadal zeruje rekordy i count.
-
-Testy muszą sprawdzać zarówno zawartość rekordów, jak i metadane kompletności. Sama asercja `count > 0` nie może być traktowana jako dowód kompletnego inwentarza.
-
-#### 9.17.7. Status i decyzja
-
-- Potwierdzono, że aktualny kod zapisuje surowy bajt Header Type, w tym bit 7.
-- Potwierdzono, że test UEFI PCI wymaga zachowania wartości 0x81.
-- Potwierdzono, że aktualny walidator rekordu nie sprawdza kodu Header Type.
-- Nie znaleziono obecnie użycia Header Type do odczytu BAR ani wyboru układu nagłówka.
-- Potwierdzono, że błędy HandleProtocol i odczytu pojedynczej funkcji są cicho pomijane, bez licznika i bez flagi niekompletności.
-- Potwierdzono, że przekroczenie pojemności zwraca częściowy wynik z kodem -2, ale nie ma osobnego pola stanu obcięcia.
-- Potwierdzono, że błąd FreePool zeruje częściowy inwentarz i count.
-- Nie zmieniono kodu, ABI, testów, wersji protokołu startowego ani zachowania uruchamiania.
-
-**Decyzja audytowa:** surowy bajt Header Type należy zachować, a przyszła logika musi osobno maskować kod układu i bit wielofunkcyjności. Nieznane typy pozostają nieobsługiwane. Inwentarz PCI nie może być przedstawiany jako kompletny, jeśli część uchwytów pominięto lub wynik został obcięty. Aktualny kod ma lukę raportowania kompletności, ale ta sekcja jej nie naprawia.
-
-**Źródła wykorzystane w sekcji 9.17:**
-- UEFI Specification 2.10, rozdział 14 — interfejs PCI I/O i `GetBarAttributes()`: https://uefi.org/specs/UEFI/2.10/14_Protocols_PCI_Bus_Support.html
-- OSDev Wiki, PCI — wspólne pola nagłówka, podział Header Type na kod układu i bit wielofunkcyjności oraz layouty typów 0/1/2: https://wiki.osdev.org/PCI
-- PCI Base Specification 2.3 — opis Header Type: bity 6:0 określają układ, bit 7 oznacza wielofunkcyjność: https://www.scribd.com/document/1098467261/PCI-Base-Specification-Revision2-3-pdf
-
-
-### 9.18. Funkcje wielofunkcyjne, mostki i granice kompletności topologii PCI
-
-#### 9.18.1. Reguła funkcji 0 i funkcji 1–7
-
-PCI definiuje numer urządzenia i numer funkcji jako odrębne części adresu BDF. Funkcja 0 jest wymagana dla istniejącego urządzenia. Bit 7 pola Header Type funkcji 0 wskazuje, czy urządzenie jest wielofunkcyjne. Jeśli bit jest wyzerowany, standardowa enumeracja nie musi sprawdzać funkcji 1–7. Jeśli bit jest ustawiony, należy sprawdzić wszystkie numery funkcji 1–7.
-
-Nie wolno kończyć sprawdzania po pierwszej nieobecnej funkcji. Specyfikacja dopuszcza dowolne numery zaimplementowanych funkcji; przykładowo mogą istnieć funkcje 0, 1 i 7, podczas gdy funkcje 2–6 nie istnieją. Nie wolno więc stosować założenia, że funkcje muszą tworzyć ciąg bez luk.
-
-Nie należy też utożsamiać bitu wielofunkcyjności z gwarancją, że wszystkie osiem funkcji istnieje. Jest to informacja o charakterze urządzenia, a nie licznik funkcji.
-
-#### 9.18.2. Co robi aktualny enumerator VGK
-
-Aktualny kod `boot/uefi/uefi_pci.c` nie implementuje algorytmu skanowania BDF:
-- nie rozpoczyna od funkcji 0 każdego numeru urządzenia;
-- nie odczytuje funkcji 1–7 na podstawie bitu wielofunkcyjności;
-- nie wykonuje własnych cykli konfiguracji PCI dla brakujących uchwytów;
-- pobiera listę uchwytów protokołu PCI I/O przez `LocateHandleBuffer()`;
-- dla każdego otrzymanego uchwytu wywołuje `HandleProtocol()`, odczytuje 16 DWORD-ów konfiguracji i pobiera BDF przez `GetLocation()`;
-- zapisuje każdy poprawny rekord niezależnie od numeru funkcji, ale nie porównuje funkcji 0 z funkcjami 1–7 ani nie raportuje luk.
-
-Wynik jest zatem inwentarzem funkcji udostępnionych przez firmware jako uchwyty PCI I/O, a nie wynikiem niezależnego, kontrolowanego przez VGK skanowania wszystkich możliwych adresów BDF. Jeśli firmware nie udostępni uchwytu dla funkcji, aktualny kod nie wykryje jej samodzielnie.
-
-#### 9.18.3. Mostki PCI–PCI i magistrale wtórne
-
-W nagłówku typu 1 rejestr DWORD pod offsetem konfiguracji `0x18` zawiera Primary Bus Number, Secondary Bus Number i Subordinate Bus Number. Pola te opisują magistralę nadrzędną, bezpośrednio podłączoną magistralę wtórną oraz najwyższy numer magistrali znajdującej się za mostkiem.
-
-Pełny enumerator magistrali musi kontrolować relacje tych numerów, unikać cykli i powtórnego skanowania oraz rozpoznawać granice hierarchii. Konfiguracja numerów magistral mostka może wymagać zapisu do przestrzeni konfiguracji i musi być traktowana jako osobna, jawnie zaprojektowana operacja systemowa — nie jako część obecnego etapu read-only.
-
-Aktualny VGK odczytuje 16 DWORD-ów konfiguracji (zakres 0x00–0x3F), więc pobiera również DWORD pod offsetem 0x18. Nie interpretuje jednak jego zawartości i nie zapisuje numerów magistral do rekordu. Nie prowadzi własnego przejścia przez mostki ani rekurencyjnego skanowania magistral wtórnych.
-
-W konsekwencji obecny kod polega na tym, że firmware i jego sterownik magistrali PCI przygotowały dostępne uchwyty. Nie jest to dowód, że VGK samodzielnie zweryfikował topologię za mostkami.
-
-#### 9.18.4. Granice wnioskowania o kompletności
-
-Należy rozdzielić następujące stany:
-1. funkcja została zwrócona jako uchwyt PCI I/O i poprawnie odczytana;
-2. uchwyt został zwrócony, ale odczyt lub HandleProtocol zakończył się błędem;
-3. funkcja nie ma uchwytu w zwróconym zestawie;
-4. enumeracja zakończyła się z powodu limitu pojemności;
-5. firmware nie udostępnił lub nie zainicjalizował dalszej części topologii.
-
-Obecna funkcja enumerująca rozróżnia błąd sprzątania oraz przekroczenie pojemności, ale cicho pomija błędy pojedynczych uchwytów i nie dostarcza metadanych kompletności. Brak uchwytu nie pozwala ustalić, czy funkcja fizycznie nie istnieje, czy nie została udostępniona przez firmware.
-
-W aktualnym zakresie nie można zatem deklarować, że inwentarz jest pełnym wykryciem wszystkich funkcji i magistral PCI/PCIe. Można stwierdzić wyłącznie, że jest to lista poprawnie odczytanych uchwytów PCI I/O, które firmware zwróciło w danym przebiegu, z zastrzeżeniem cichych pominięć i limitu pojemności.
-
-#### 9.18.5. Wymagania dla przyszłego kierunku
-
-Przed deklarowaniem pełnej enumeracji topologii należy wybrać i opisać jeden z dwóch modeli:
-- **Model oparty na firmware:** traktować uchwyty UEFI PCI I/O jako źródło inwentarza, ale dodać jawny status kompletności, liczniki błędów i ograniczenia wynikające z firmware. Nie twierdzić, że VGK samodzielnie przeskanował magistrale.
-- **Model własnego skanera VGK:** zaprojektować własny, kontrolowany interfejs odczytu konfiguracji PCI, algorytm BDF, obsługę funkcji wielofunkcyjnych oraz bezpieczne przejście przez mostki. Konieczne będzie również określenie, kto i kiedy przydziela numery magistral wtórnych. Nie wolno wykonywać zapisów konfiguracyjnych bez odrębnej akceptacji i projektu.
-
-Niezależnie od modelu wymagane są:
-- funkcja 0 jako punkt rozpoznania urządzenia;
-- sprawdzanie funkcji 1–7 tylko wtedy, gdy bit 7 Header Type funkcji 0 jest ustawiony;
-- sprawdzanie wszystkich numerów 1–7 bez przerywania po pierwszej luce;
-- walidacja BDF i wykrywanie duplikatów;
-- jawne rozróżnienie nieobecnej funkcji, błędu odczytu i braku uchwytu;
-- jawne oznaczenie wyniku obciętego i niekompletnego;
-- kontrola zakresu i spójności Primary/Secondary/Subordinate Bus Number dla mostków;
-- ochrona przed cyklami, ponownym odwiedzaniem magistral i niespójną hierarchią;
-- testy funkcji 0 + 1 + 7, funkcji 0 + 4, urządzenia jednofunkcyjnego oraz funkcji nieobecnych;
-- testy mostków z poprawnymi i niepoprawnymi numerami magistral, zagnieżdżonych mostków i powtórzonych zakresów;
-- brak zapisu do konfiguracji i brak skanowania poza uchwytami firmware w aktualnym etapie.
-
-#### 9.18.6. Status i decyzja
-
-- Potwierdzono, że standard PCI wymaga funkcji 0 i dopuszcza dowolne numery pozostałych funkcji 1–7.
-- Potwierdzono, że bit wielofunkcyjności funkcji 0 jest sygnałem do sprawdzania funkcji 1–7, a nie licznikiem istniejących funkcji.
-- Potwierdzono, że aktualny VGK nie skanuje BDF samodzielnie i nie stosuje algorytmu funkcji 0 → 1–7.
-- Potwierdzono, że aktualny VGK pobiera uchwyty PCI I/O zwrócone przez firmware i odczytuje rekordy dla uchwytów, które przejdą walidację.
-- Potwierdzono, że aktualny kod pobiera DWORD pod offsetem 0x18, lecz nie interpretuje numerów magistral mostka i nie prowadzi własnego skanowania magistral wtórnych.
-- Potwierdzono, że brak uchwytu nie jest równoznaczny z dowodem nieistnienia funkcji.
-- Nie zmieniono kodu, ABI, testów, wersji protokołu startowego ani zachowania uruchamiania.
-
-**Decyzja audytowa:** aktualną enumerację należy opisywać jako inwentarz uchwytów PCI I/O udostępnionych przez firmware, a nie jako niezależne, kompletne skanowanie topologii PCI. Pełny skaner BDF i przechodzenie przez mostki pozostają osobnym, przyszłym projektem. Do czasu jego zatwierdzenia nie wolno deklarować kompletnego wykrycia funkcji i magistral.
-
-**Źródła wykorzystane w sekcji 9.18:**
-- PCI Local Bus Specification 2.1, opis funkcji wielofunkcyjnych i obowiązkowej funkcji 0: https://www.bitsavers.org/pdf/pciSIG/PCI_Local_Bus_Specification_2.1_199506.pdf
-- PCI Local Bus Specification 2.3, opis pola Header Type i reguł funkcji wielofunkcyjnych: https://fricas.org/~p-wyk4/so/pci23.pdf
-- OSDev Wiki, PCI — opis funkcji wielofunkcyjnych, typów nagłówków i pól mostka: https://wiki.osdev.org/Pci
-- PCI Base Specification 2.3 — opis numerów magistral za mostkiem i semantyki Primary/Secondary/Subordinate: https://www.scribd.com/document/1098467261/PCI-Base-Specification-Revision2-3-pdf
