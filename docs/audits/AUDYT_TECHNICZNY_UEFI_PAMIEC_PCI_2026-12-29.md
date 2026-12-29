@@ -122,7 +122,11 @@ Lądownik zmienia stos na własny stos jądra. Pełne mapowanie obrazu lądownik
 
 To jest zgodne z planem wykrywania PCI: pierwszy etap ma być inwentaryzacją tylko do odczytu. Samo odczytanie 16 DWORD-ów obejmuje bajty, w których znajdują się podstawowe rejestry BAR, ale aktualny kod nie dekoduje ich ani nie używa do mapowania.
 
-### 9.3 Luka wymagająca poprawy
+### 9.3 Testy i luka wymagająca poprawy
+
+Workflow `.github/workflows/uefi-stage0.yml` jawnie uruchamia zarówno `make pci-test`, jak i `make uefi-pci-test`. Zatem oba zestawy testów są częścią automatycznej ścieżki UEFI Stage 0, a nie tylko istniejącymi, niepodłączonymi celami Makefile. Test UEFI obejmuje odczyt tożsamości, dekodowanie BDF, enumerację dwóch urządzeń, limit pojemności, zwolnienie bufora uchwytów i błąd FreePool.
+
+Nie znaleziono w tym teście przypadków błędu `HandleProtocol` ani błędu `Pci.Read` dla pojedynczej funkcji, które potwierdzałyby bezpieczne raportowanie niepełnego skanowania.
 
 W `vgk_uefi_pci_enumerate()` błędy `HandleProtocol` albo odczytu tożsamości pojedynczego urządzenia są pomijane przez `continue`. Jeśli pozostałe urządzenia zostaną odczytane poprawnie, funkcja może zwrócić sukces bez oznaczenia, że inwentarz jest niepełny. Odróżnia to od jawnego obcięcia listy z powodu limitu 128 rekordów.
 
