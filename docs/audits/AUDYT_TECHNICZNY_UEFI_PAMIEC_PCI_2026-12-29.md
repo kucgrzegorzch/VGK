@@ -621,3 +621,106 @@ Testy muszą osobno weryfikować status wywołania, wartość wskaźnika, liczb�
 - Nie zmieniono kodu, ABI VGK_BOOT_INFO, wersji protokołu, testów ani zachowania startowego.
 
 **Decyzja audytowa:** przyszła obsługa BAR musi oddzielać status GetBarAttributes, stan wskaźnika Resources, status parsera oraz wynik FreePool. Wskaźnik nie może być dereferencjonowany ani zwalniany, jeśli jego własność nie jest potwierdzona. Błąd FreePool musi być widoczny jako błąd sprzątania, a nie sukces. Implementacja pozostaje wstrzymana do czasu rozwiązania granicy bufora z sekcji 9.14 i uzyskania pełnego kontraktu wyniku błędu.
+
+
+### 9.16. Indeksy BAR a typ nagłówka PCI i kontynuacja BAR 64-bit
+
+#### 9.16.1. Cel i zakres
+
+Ta sekcja ustala granice bezpiecznego rozpoznawania BAR przed ewentualnym użyciem UEFI `GetBarAttributes()`. Obejmuje standardowy nagłówek typu 0, nagłówek mostka PCI typu 1, nagłówek CardBus typu 2 oraz BAR pamięciowy 64-bitowy zajmujący dwa sąsiednie sloty.
+
+Analiza jest dokumentacyjna. Nie dodaje obsługi BAR do lądownika, nie odczytuje nowych rejestrów, nie zmienia ABI ani nie aktywuje dostępu do MMIO.
+
+#### 9.16.2. Typ 0 — urządzenie standardowe
+
+Dla nagłówka typu 0 standardowe rejestry BAR zajmują sześć kolejnych DWORD-ów:
+- BAR0 — offset konfiguracji `0x10`;
+- BAR1 — `0x14`;
+- BAR2 — `0x18`;
+- BAR3 — `0x1C`;
+- BAR4 — `0x20`;
+- BAR5 — `0x24`.
+
+Są to maksymalnie sześć slotów, a nie gwarancja sześciu niezależnych zasobów. Część slotów może nie być zaimplementowana, a BAR pamięciowy 64-bitowy zajmuje dwa kolejne sloty. Rejestry po obszarze BAR mają inne znaczenie i nie mogą być traktowane jako dalsze BAR-y.
+
+#### 9.16.3. Typ 1 — mostek PCI–PCI
+
+Dla nagłówka typu 1 standardowe BAR-y mostka znajdują się tylko w dwóch pierwszych slotach:
+- BAR0 — offset `0x10`;
+- BAR1 — offset `0x14`.
+
+Od offsetu `0x18` zaczynają się rejestry numerów magistral oraz okien I/O i pamięci mostka. Rejestry okien mostka (Memory Base/Limit, Prefetchable Memory Base/Limit i ich górne części) nie są BAR2–BAR5 i nie mogą być przekazywane do parsera BAR jako kolejne sloty.
+
+W konsekwencji dla typu 1 indeksy 2–5 nie są standardowymi BAR-ami. Nie wolno ich odpytywać ani interpretować jako zasobów BAR. Szczególna sytuacja: jeśli BAR0 jest 64-bitowy, jego drugi DWORD zajmuje slot BAR1; mostek nie ma wtedy drugiego niezależnego BAR-u.
+
+#### 9.16.4. Typ 2 — mostek CardBus
+
+Nagłówek typu 2 nie ma standardowej tablicy sześciu BAR-ów typu 0. Pole pod offsetem `0x10`, które w typie 0/1 jest położeniem BAR0, jest w typie 2 rejestrem **CardBus Socket/ExCA Base Address**. Dalsze pola nagłówka zawierają między innymi pary Memory Base/Limit i I/O Base/Limit dla okien CardBus, a nie zwykłe BAR-y funkcji PCI.
+
+Nie wolno więc:
+- interpretować rejestru CardBus Socket/ExCA jako zwykłego BAR0 bez odrębnego kontraktu;
+- skanować kolejnych pól nagłówka typu 2 jako BAR1–BAR5;
+- traktować okien Base/Limit jako BAR-y ani łączyć ich z logiką BAR 64-bit;
+- zakładać, że legalny ogólny zakres argumentu `BarIndex` w UEFI (0..5) oznacza, że każdy z tych indeksów istnieje dla nagłówka typu 2.
+
+UEFI opisuje `BarIndex` jako logiczny indeks BAR nagłówka standardowego i dopuszcza zakres argumentu 0..5, ale sama ta reguła nie definiuje konwersji specjalnego rejestru CardBus Socket/ExCA ani okien CardBus na zwykły BAR. Bez potwierdzonego, jednoznacznego kontraktu firmware należy dla typu 2 uznać zwykłą obsługę BAR VGK za nieobsługiwaną i nie wywoływać parsera zasobów BAR. Ewentualna obsługa CardBus wymagałaby osobnego projektu zasobów CardBus, niezależnego od tej ścieżki.
+
+#### 9.16.5. BAR pamięciowy 64-bitowy i slot kontynuacji
+
+Typ BAR pamięciowego określają bity typu pola Memory BAR. Wartość wskazująca adresowanie 64-bitowe oznacza, że BAR składa się z dwóch kolejnych DWORD-ów:
+- pierwszy slot zawiera dolne 32 bity adresu oraz bity atrybutów;
+- następny slot zawiera górne 32 bity adresu;
+- drugi slot jest kontynuacją tego samego BAR-u, a nie odrębnym zasobem.
+
+Wynikają z tego następujące wymagania:
+1. Odczyt i klasyfikacja slotów muszą odbywać się kolejno, z uwzględnieniem typu nagłówka i liczby slotów dostępnych w tym typie.
+2. Po rozpoznaniu 64-bitowego BAR-u parser oznacza następny slot jako `CONTINUATION` i pomija go przy enumeracji niezależnych BAR-ów.
+3. Nie wolno wywoływać `GetBarAttributes()` dla slotu kontynuacji jako dla niezależnego BAR-u.
+4. Przed zaakceptowaniem 64-bitowego BAR-u trzeba potwierdzić, że następny slot istnieje w obszarze BAR danego typu nagłówka. Jeśli go brakuje, wpis jest nieprawidłowy lub nierozstrzygalny i musi pozostać niedostępny.
+5. Typ 0 może mieć BAR4 64-bitowy, który zajmie BAR5. Typ 1 może mieć BAR0 64-bitowy, który zajmie BAR1. Po takim zajęciu nie pozostaje kolejny niezależny BAR w tym nagłówku.
+6. Reguła dwóch slotów dotyczy BAR pamięciowego 64-bitowego. Nie wolno stosować jej do BAR I/O ani do rejestrów okien mostka.
+7. Nie wolno wyznaczać rozmiaru przez zapis all-ones do rejestru. W VGK pozostaje zakaz modyfikowania konfiguracji urządzenia na etapie read-only.
+
+#### 9.16.6. Znaczenie BarIndex w UEFI
+
+UEFI 2.10 określa, że `BarIndex` jest logicznym numerem BAR w standardowym nagłówku PCI, zaczynającym się od pierwszego BAR-u. Nie jest to przesunięcie bajtowe w przestrzeni konfiguracji, ponieważ położenie rejestrów zależy od układu i kombinacji BAR 32-/64-bitowych. Parametr ma ogólny zakres 0..5, ale `GetBarAttributes()` może zwrócić `EFI_UNSUPPORTED`, gdy indeks nie jest prawidłowy dla danego kontrolera.
+
+Dla przyszłej implementacji VGK należy zatem przekazywać wyłącznie indeks początku rozpoznanego, niezależnego BAR-u. Indeks kontynuacji, indeks poza liczbą BAR-ów danego typu nagłówka oraz indeksy zwykłych BAR-ów dla typu 2 nie mogą być traktowane jako prawidłowe zasoby. Sam zakres 0..5 w deklaracji UEFI nie zastępuje walidacji typu nagłówka.
+
+#### 9.16.7. Wymagania dla przyszłych testów
+
+Testy jednostkowe i testy z atrapą firmware powinny obejmować co najmniej:
+- typ 0 z sześcioma niezależnymi slotami 32-bitowymi;
+- typ 0 z BAR 64-bitowym na BAR0, BAR2 i BAR4;
+- typ 0 z BAR4 64-bitowym i prawidłową kontynuacją BAR5;
+- typ 0 z błędną deklaracją 64-bitowego BAR5 bez dostępnego slotu kontynuacji;
+- typ 1 z dwoma BAR-ami 32-bitowymi;
+- typ 1 z BAR0 64-bitowym, gdzie BAR1 jest wyłącznie kontynuacją;
+- typ 1 z próbą użycia indeksów 2–5 — odrzucenie bez wywołania usługi;
+- typ 2 z rejestrem CardBus Socket/ExCA pod offsetem 0x10 — brak klasyfikacji jako zwykły BAR;
+- typ 2 z oknami Base/Limit — brak klasyfikacji jako BAR;
+- nieznany typ nagłówka — bezpieczne pominięcie zasobów BAR;
+- poprawne przekazanie do `GetBarAttributes()` indeksu bazowego BAR 64-bitowego;
+- brak wywołania `GetBarAttributes()` dla slotu kontynuacji;
+- `EFI_UNSUPPORTED` dla indeksu nieobsługiwanego przez firmware;
+- brak odczytów poza właściwym zakresem nagłówka i brak zapisów do konfiguracji PCI.
+
+Testy atrap potwierdzą reguły parsera i selekcji indeksów, ale nie dowiodą zachowania wszystkich firmware. Weryfikacja rzeczywistych mostków i urządzeń pozostaje osobnym zadaniem sprzętowym.
+
+#### 9.16.8. Status i decyzja
+
+- Potwierdzono sześć slotów BAR dla typu 0 oraz dwa sloty BAR dla typu 1.
+- Potwierdzono, że pola od offsetu 0x18 w typie 1 są rejestrami mostka i okien zasobów, a nie BAR2–BAR5.
+- Potwierdzono, że nagłówek typu 2 używa offsetu 0x10 jako CardBus Socket/ExCA Base Address i ma własne pola okien CardBus.
+- Potwierdzono, że BAR pamięciowy 64-bitowy zajmuje dwa sąsiednie sloty, a drugi slot jest kontynuacją.
+- Potwierdzono, że UEFI `BarIndex` jest indeksem logicznym, a nie offsetem konfiguracji, i że zakres 0..5 nie gwarantuje istnienia wszystkich indeksów dla danego urządzenia.
+- Nie rozstrzygnięto przez standardowy opis UEFI, czy i w jaki sposób implementacje firmware mapują specjalny rejestr typu 2 do `GetBarAttributes()`. VGK nie będzie tego zakładać.
+- Aktualny kod VGK nie implementuje odczytu BAR; w tej sekcji nie zmieniono kodu, ABI, testów ani zachowania startowego.
+
+**Decyzja audytowa:** przyszły enumerator BAR musi najpierw sklasyfikować typ nagłówka, następnie iterować wyłącznie po slotach BAR właściwych dla tego typu i jawnie pomijać sloty kontynuacji BAR 64-bit. Typ 2 pozostaje poza zwykłą ścieżką BAR do czasu osobnego, jednoznacznego kontraktu CardBus. Żaden niepewny wpis nie może zostać opublikowany jako zasób gotowy do mapowania.
+
+**Źródła wykorzystane w sekcji 9.16:**
+- UEFI Specification 2.10, rozdział 14 — definicja logicznego `BarIndex` i `GetBarAttributes()`: https://uefi.org/specs/UEFI/2.10/14_Protocols_PCI_Bus_Support.html
+- Linux `pci_regs.h` — definicje typów nagłówków, liczby i ograniczeń slotów BAR oraz pól nagłówka CardBus: https://github.com/torvalds/linux/blob/master/include/uapi/linux/pci_regs.h
+- OSDev PCI — układy nagłówków typów 0, 1 i 2 oraz reguła BAR 64-bit zajmującego dwa sloty: https://wiki.osdev.org/PCI
+- Texas Instruments PCI1520-EP, opis rejestru CardBus Socket/ExCA Base-Address pod offsetem 0x10: https://www.ti.com/lit/ds/symlink/pci1520-ep.pdf
