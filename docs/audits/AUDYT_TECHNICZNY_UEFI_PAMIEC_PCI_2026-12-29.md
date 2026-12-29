@@ -186,3 +186,74 @@ Ustalanie rozmiaru BAR przez zapis wzorca do rejestru jest operacją modyfikują
 - PR #98 i ten dokument wymagają osobnego przeglądu zgodności z nadrzędnymi „Głównymi założeniami systemowymi VGK” oraz decyzji właściciela przed scaleniem.
 
 **Zasada ciągłości pracy:** kolejne wyniki audytu należy dopisywać do dokumentacji w repozytorium wraz z datą, dokładnym SHA audytowanego kodu, plikami źródłowymi, dowodami testów i otwartymi kwestiami. Nie opierać trwałości ustaleń wyłącznie na historii rozmowy.
+
+
+### 9.7 Kontrakt UEFI 2.10: GetBarAttributes
+
+Sprawdzono oficjalną specyfikację UEFI 2.10, rozdział 14.4.18, oraz układ `EFI_PCI_IO_PROTOCOL` z rozdziału 14.4.1.
+
+Sygnatura metody:
+```c
+EFI_STATUS (EFIAPI *EFI_PCI_IO_PROTOCOL_GET_BAR_ATTRIBUTES)(
+    EFI_PCI_IO_PROTOCOL *This,
+    UINT8 BarIndex,
+    UINT64 *Supports OPTIONAL,
+    VOID **Resources OPTIONAL
+);
+```
+
+Ustalenia normatywne:
+- `BarIndex` jest logicznym indeksem BAR 0..5, a nie offsetem bajtowym w przestrzeni konfiguracji. Indeks logiczny ma znaczenie przy BAR 64-bit, który zajmuje dwa sąsiednie sloty.
+- `Supports` jest opcjonalną maską atrybutów obsługiwanych przez `SetBarAttributes`; nie jest opisem bieżących zasobów i nie należy jej mylić z flagami deskryptora.
+- `Resources` jest opcjonalnym wskaźnikiem do listy deskryptorów bieżącej konfiguracji BAR. Firmware przydziela ten bufor przez Boot Services `AllocatePool`; wywołujący musi zwolnić go przez Boot Services `FreePool` po zakończeniu odczytu.
+- Obie wartości wyjściowe mogą być NULL, ale nie jednocześnie. Dla VGK należy przekazywać `Supports` i `Resources` jako nie-NULL, aby uzyskać oba wyniki.
+- Lista składa się wyłącznie z deskryptorów ACPI QWORD Address Space oraz końcowego End Tag. QWORD ma typ 0x8A i długość payload 0x2B; End Tag ma typ 0x79 i bajt sumy kontrolnej. Deskryptor QWORD niesie Resource Type (Memory=0, I/O=1, Bus Number=2), General Flags, Type Specific Flags, granularity 32/64, minimum, maksimum, translation offset i długość.
+- Statusy obejmują EFI_SUCCESS, EFI_UNSUPPORTED dla niedozwolonego indeksu, EFI_OUT_OF_RESOURCES oraz EFI_INVALID_PARAMETER przy obu wyjściach NULL.
+- `SetBarAttributes` jest odrębną operacją zmieniającą atrybuty/konfigurację zasobu. Nie wolno jej wywoływać w tym etapie.
+
+Źródła normatywne: UEFI Specification 2.10, sekcje 14.4.1 i 14.4.18, oficjalny rozdział PCI Bus Support: https://uefi.org/specs/UEFI/2.10/14_Protocols_PCI_Bus_Support.html. Kontrakt zwalniania pamięci potwierdza rozdział Boot Services: https://github.com/UEFI/UEFI-Specification-Release/blob/main/source/07_Services_Boot_Services.rst.
+
+### 9.8 Wpływ na ABI lądownika i projekt danych VGK
+
+W aktualnym `boot/uefi/uefi_pci.h` protokół zachowuje sześć wskaźnikowych slotów od offsetu 48 do 95, a `GetLocation` ma offset 96. Zgodnie z pełnym układem UEFI 2.10 następne pola to:
+- `Attributes` — offset 104;
+- `GetBarAttributes` — offset 112;
+- `SetBarAttributes` — offset 120.
+
+To pozwala dodać deklarację wyłącznie odczytowej metody `GetBarAttributes` bez zmiany offsetów istniejących pól i bez deklarowania/wywoływania `SetBarAttributes`. Należy dodać asercje statyczne offsetów 104 i 112 oraz zachować dotychczasowe asercje `Pci`=32 i `GetLocation`=96. ABI należy potwierdzić testem kompilacyjnym na docelowym ABI x86-64; nie wolno zakładać, że dowolny typ wskaźnikowy lub konwencja wywołania jest zgodna bez asercji.
+
+Obecny `VGK_PCI_DEVICE` ma 14 bajtów i przechowuje wyłącznie tożsamość funkcji. `VGK_BOOT_INFO` ma wersję 5, stałą tablicę 128 rekordów PCI i nie ma jeszcze zasobów BAR. Nie należy dodawać do rekordu PCI surowego wskaźnika `Resources`, uchwytu UEFI ani wskaźnika protokołu. Dane przekazywane do jądra muszą być samodzielnymi, stałymi strukturami o jawnych rozmiarach i wersji.
+
+Proponowany kontrakt kolejnego, osobnego zadania:
+- oddzielna tablica rekordów zasobów BAR, powiązana z funkcją przez segment/BDF oraz logiczny indeks BAR;
+- pola minimalne: typ zasobu (I/O, MMIO, bus-range lub unknown), baza host/CPU, długość, granularity 32/64, translation offset, surowe General Flags i Type Specific Flags, status walidacji;
+- jawne limity liczby rekordów na funkcję i łącznie, rozmiar elementu, licznik i flagę obcięcia/niekompletności;
+- nieznany, nieobsługiwany, pusty lub niejednoznaczny deskryptor oznacza BAR jako unknown/unusable — nigdy nie wolno go mapować na podstawie zgadywania;
+- walidator startowy musi sprawdzać BDF, indeks, typ nagłówka, unikalność, długość niezerową, zakresy, przepełnienia, limit fizycznego adresowania CPU i wyzerowanie niewykorzystanych rekordów;
+- przed dopuszczeniem mapowania sprawdzić kolizje z RAM, mapą UEFI, firmware, framebufferem, APIC, ACPI, pulą stron i segmentami jądra. Sama obecność deskryptora nie jest zgodą na mapowanie.
+
+Ważne ograniczenie specyfikacji: sygnatura `GetBarAttributes` nie zwraca długości bufora ani liczby deskryptorów. Implementacja nie może bez ograniczeń skanować pamięci w poszukiwaniu End Tag. Parser powinien akceptować wyłącznie znane typy i oczekiwane długości deskryptorów, mieć twardy limit liczby deskryptorów, odrzucać nieznane typy/długości/brak End Tag i zawsze zwalniać nie-NULL bufor przez `FreePool`. Ponieważ firmware nie przekazuje rozmiaru alokacji, parser nie może matematycznie dowieść granicy bufora wyłącznie na podstawie wskaźnika; dlatego musi traktować bufor jako dane zaufanego interfejsu firmware, ograniczyć maksymalny odczyt i odrzucić każdą niezgodność. Nie wolno dereferencjonować bufora po `FreePool` ani po `ExitBootServices`.
+
+### 9.9 Interpretacja BAR i warunki bezpiecznego wykorzystania
+
+- BAR 32-bit/64-bit należy rozpoznawać zgodnie z typem nagłówka i regułami PCI; 64-bit BAR zajmuje dwa kolejne logiczne sloty, więc drugi slot nie jest niezależnym BAR.
+- QWORD `Resource Type` rozróżnia Memory od I/O. Granularity wskazuje 32 lub 64 bity żądania adresowego; nie zastępuje walidacji rzeczywistej bazy i długości.
+- Zachować surowe flagi General/Type Specific. Atrybut prefetchable należy wyprowadzać wyłącznie z właściwych, normatywnych flag deskryptora pamięci, a nie z maski `Supports`. Nieznane kombinacje flag mają skutkować statusem unknown.
+- Dla zakresu o długości L i bazie B wymagać L>0, braku przepełnienia B+L, zgodności zakresu z limitem fizycznym CPU oraz zgodności granic z polityką mapowania. Weryfikować również minimum, maksimum i translation offset; nie zakładać, że adres PCI urządzenia zawsze jest równy adresowi host/CPU.
+- Zasób I/O nie jest mapowaniem pamięci MMIO i nie może trafić do page-table buildera jako RAM/MMIO.
+- Zasób Memory nie może zostać zmapowany, dopóki nie przejdzie kontroli typu pamięci, kolizji, atrybutów cache i polityki uprawnień. Sam deskryptor BAR nie potwierdza, że ustawienia PAT/MTRR są bezpieczne.
+- Nie wykonywać pomiaru rozmiaru BAR przez zapis all-ones, nie używać `Pci.Write`, `SetBarAttributes`, `Mem.Write`, `Io.Write`, DMA ani aktywacji bus mastering w tym etapie.
+
+### 9.10 Testy wymagane przed implementacją i akceptacją
+
+Testy jednostkowe parsera deskryptorów powinny objąć: QWORD Memory 32-bit i 64-bit, I/O, Bus Number (z odrzuceniem jako BAR MMIO), End Tag, wiele dozwolonych deskryptorów, nieznany typ, błędną długość, brak End Tag, niepoprawne flagi, zerową długość, minimum większe od maksimum, niespójność długości z zakresem, overflow, translation offset, granicę fizycznego adresowania, nieprawidłowy indeks BAR, BAR 64-bit i pominięcie drugiego slotu, nagłówki type 0/type 1 oraz błędy `GetBarAttributes` i `FreePool`.
+
+Testy integracyjne muszą potwierdzić, że:
+- żaden wskaźnik firmware nie trafia do `VGK_BOOT_INFO`;
+- wszystkie bufory `Resources` są zwalniane na ścieżkach sukcesu i błędu;
+- błąd pobrania zasobów nie jest raportowany jako pełny, poprawny inwentarz;
+- rekord unknown nie może zostać przekazany jako mapowalny;
+- kolizje z innymi obiektami startowymi blokują dopuszczenie zakresu;
+- nie występuje żaden zapis do konfiguracji PCI ani do BAR.
+
+**Status:** to jest wynik analizy kontraktu i projekt danych, nie implementacja. W aktualnym kodzie nie dodano metody `GetBarAttributes`, nie odczytano żadnego BAR przez tę metodę, nie zmieniono ABI `VGK_BOOT_INFO`, nie zbudowano ani nie uruchomiono nowych testów.
