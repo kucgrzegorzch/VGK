@@ -501,3 +501,123 @@ Testy muszą używać jawnie zadeklarowanych rozmiarów buforów testowych i spr
 
 **Decyzja audytowa:** wstrzymać implementację dekodowania BAR do czasu wykazania wiarygodnego kontraktu granic bufora. W przypadku braku takiego kontraktu zachować BAR jako niedostępny/nierozpoznany i nie mapować. To ograniczenie interfejsu firmware, a nie potwierdzony błąd aktualnego skanera PCI.
 
+
+
+### 9.15 Kontrakt błędów GetBarAttributes i FreePool
+
+Analizę przeprowadzono na podstawie UEFI Specification 2.10, sekcji 14.4.18, oraz sekcji 7.2.4–7.2.5 dotyczących AllocatePool i FreePool. Dodatkowo porównano aktualny kod VGK w boot/uefi/uefi_pci.c i deklaracje w boot/uefi/uefi_pci.h.
+
+Źródła:
+- UEFI 2.10, EFI_PCI_IO_PROTOCOL.GetBarAttributes: https://uefi.org/specs/UEFI/2.10/14_Protocols_PCI_Bus_Support.html
+- UEFI 2.10, AllocatePool i FreePool: https://uefi.org/specs/UEFI/2.10/07_Services_Boot_Services.html
+
+#### 9.15.1 Parametry wywołania i statusy GetBarAttributes
+
+Sygnatura zawiera cztery parametry: This, BarIndex, Supports i Resources. Supports i Resources są opcjonalne, ale nie mogą być jednocześnie NULL. Dla przyszłego odczytu BAR w VGK właściwym wariantem jest Supports=NULL oraz adres zmiennej Resources przekazany jako nie-NULL.
+
+BarIndex ma zakres 0..5. Specyfikacja wymienia następujące statusy:
+- EFI_SUCCESS — zwracane są żądane dane; gdy Resources jest nie-NULL, lista deskryptorów jest zwracana w Resources;
+- EFI_OUT_OF_RESOURCES — brak zasobów do przydzielenia bufora Resources;
+- EFI_UNSUPPORTED — BarIndex nie jest prawidłowy dla danego kontrolera PCI;
+- EFI_INVALID_PARAMETER — oba wyjściowe parametry są NULL.
+
+W tekście UEFI 2.10 opis EFI_INVALID_PARAMETER zawiera sformułowanie „Supports and Attributes are NULL”, mimo że parametr Attributes nie występuje w sygnaturze tej funkcji. Jest to niespójność redakcyjna tekstu specyfikacji. W implementacji należy kierować się rzeczywistą sygnaturą i warunkiem opisowym, że Supports oraz Resources nie mogą być jednocześnie NULL; nie tworzyć fikcyjnego parametru Attributes.
+
+#### 9.15.2 Inicjalizacja i interpretacja wskaźnika Resources
+
+Przed wywołaniem VGK powinien ustawić lokalny wskaźnik Resources na NULL i przekazać adres tej zmiennej. Zapobiega to pomyleniu nieustawionej wartości lokalnej z wynikiem firmware.
+
+Po wywołaniu:
+- EFI_SUCCESS i Resources != NULL — istnieje bufor przekazany przez firmware; nie wolno go dereferencjonować bez rozwiązania problemu granicy długości z sekcji 9.14; należy zachować obowiązek zwolnienia;
+- EFI_SUCCESS i Resources == NULL, mimo że przekazano nie-NULL adres Resources — wynik jest niespójny z kontraktem zwracania listy; nie traktować go jako pustej, poprawnej listy;
+- status błędu i Resources == NULL — brak bufora do zwolnienia;
+- status błędu i Resources != NULL — specyfikacja GetBarAttributes nie określa jednoznacznie własności ani ważności nie-NULL wartości wyjściowej przy błędzie. Nie wolno jej dereferencjonować. Nie wolno też automatycznie przekazać jej do FreePool, ponieważ FreePool wymaga wskaźnika rzeczywiście przydzielonego przez AllocatePool, a specyfikacja nie potwierdza, że taki przydział nastąpił w tej ścieżce błędu.
+
+Ostatni przypadek należy raportować jako anomalię firmware/niejednoznaczny wynik usługi. Bez dodatkowego, udokumentowanego kontraktu producenta nie można bezpiecznie rozstrzygnąć, czy istnieje alokacja wymagająca zwolnienia. Nie wolno maskować tej niejednoznaczności przez zgadywanie.
+
+#### 9.15.3 Własność bufora i FreePool
+
+UEFI określa, że Resources jest buforem przydzielonym dla wywołującego przez Boot Service AllocatePool. Wywołujący ma zwolnić go przez FreePool, gdy zakończy korzystanie z danych.
+
+AllocatePool:
+- przyjmuje PoolType, Size oraz wskaźnik Buffer;
+- po EFI_SUCCESS zwraca przydzielony bufor;
+- przy EFI_OUT_OF_RESOURCES nie przydziela żądanej pamięci;
+- specyfikacja opisuje Buffer jako niezdefiniowany w przypadku niepowodzenia AllocatePool.
+
+FreePool:
+- przyjmuje tylko wskaźnik Buffer;
+- zwalnia pamięć, która została przydzielona przez AllocatePool;
+- zwraca EFI_SUCCESS po zwolnieniu;
+- zwraca EFI_INVALID_PARAMETER, jeśli wskaźnik jest nieprawidłowy.
+
+Z tego wynika:
+- FreePool wolno wywołać tylko dla bufora, którego pochodzenie i własność są potwierdzone kontraktem usługi;
+- po EFI_SUCCESS z GetBarAttributes należy zaplanować dokładnie jedną próbę zwolnienia otrzymanego bufora po zakończeniu użycia;
+- po EFI_SUCCESS z FreePool nie wolno ponownie używać ani zwalniać wskaźnika;
+- po błędzie FreePool nie wolno raportować pamięci jako zwolnionej;
+- nie wolno bezwarunkowo ponawiać FreePool, ponieważ pierwszy status błędu nie rozstrzyga, czy firmware nie zwolniło pamięci, czy wystąpił inny problem z parametrem;
+- błąd FreePool powinien unieważnić wynik skanowania BAR dla danego przebiegu i zostać odnotowany jako błąd sprzątania zasobów firmware.
+
+#### 9.15.4 Porównanie z aktualnym kodem VGK
+
+W aktualnym boot/uefi/uefi_pci.c enumerator:
+- inicjalizuje handles na NULL;
+- po LocateHandleBuffer sprawdza status oraz spójność n i handles;
+- zwalnia nie-NULL handles przez FreePool;
+- sprawdza status FreePool;
+- po błędzie FreePool ustawia wynik błędu, zeruje wcześniej zebrane rekordy i zwraca count=0.
+
+Jest to właściwy kierunek fail-closed dla inwentarza PCI: nie publikuje częściowego wyniku po błędzie sprzątania. Nie oznacza jednak, że pamięć została zwolniona — niepowodzenie FreePool pozostaje nierozwiązanym błędem usługi firmware. Nie ma podstaw, aby ponawiać zwolnienie automatycznie.
+
+W nagłówku uefi_pci.h istnieje jedynie ABI-prefiks PCI I/O obejmujący Pci.Read, Pci.Write i GetLocation. Nie ma jeszcze pola GetBarAttributes ani integracji BAR. Aktualna ścieżka nie wywołuje GetBarAttributes i nie zwalnia buforów Resources. Niniejsza sekcja nie opisuje więc istniejącej usterki parsera BAR; określa wymagania dla ewentualnej przyszłej implementacji.
+
+#### 9.15.5 Wymagany model obsługi wyniku w przyszłej implementacji
+
+Przed implementacją należy przyjąć jawny model stanów:
+1. NOT_REQUESTED — dla BAR nie rozpoczęto odczytu;
+2. REQUEST_FAILED — GetBarAttributes zwróciło błąd, a Resources pozostało NULL;
+3. FIRMWARE_OUTPUT_INCONSISTENT — status i wskaźnik Resources są niespójne lub niejednoznaczne;
+4. RESOURCE_BUFFER_RECEIVED — GetBarAttributes zwróciło EFI_SUCCESS i nie-NULL Resources;
+5. PARSE_BLOCKED — bufor istnieje, lecz nie ma udowodnionej długości i parser nie może bezpiecznie odczytywać danych;
+6. PARSE_COMPLETE — parser zakończył się poprawnie po uzyskaniu wiarygodnych granic;
+7. FREE_FAILED — FreePool zwróciło błąd; pamięci nie wolno oznaczyć jako zwolnionej;
+8. COMPLETE — dane przetworzono, a FreePool zwróciło EFI_SUCCESS.
+
+Wszystkie stany muszą być reprezentowane bez mylenia statusu BAR, statusu parsowania i statusu zwalniania pamięci. Nie wolno sprowadzać ich do jednego pola „valid”.
+
+#### 9.15.6 Wymagania testowe kontraktu błędów
+
+Po zaprojektowaniu i zatwierdzeniu osobnej implementacji testy powinny obejmować:
+- Supports=NULL, Resources!=NULL;
+- Supports!=NULL, Resources=NULL;
+- oba parametry NULL — oczekiwany EFI_INVALID_PARAMETER;
+- BarIndex poza zakresem oraz BAR niedostępny dla danego typu nagłówka;
+- EFI_OUT_OF_RESOURCES;
+- EFI_UNSUPPORTED;
+- EFI_INVALID_PARAMETER;
+- EFI_SUCCESS z Resources=NULL;
+- EFI_SUCCESS z Resources!=NULL;
+- status błędu z Resources=NULL;
+- status błędu z Resources!=NULL jako niejednoznaczna anomalia, bez dereferencji i bez nieuzasadnionego FreePool;
+- dokładnie jedno FreePool dla potwierdzonego bufora po sukcesie;
+- FreePool zwraca EFI_SUCCESS;
+- FreePool zwraca EFI_INVALID_PARAMETER lub inny błąd;
+- brak podwójnego zwalniania i brak użycia wskaźnika po udanym FreePool;
+- propagację błędu sprzątania do statusu całego inwentarza BAR;
+- brak publikacji częściowego/niepewnego rekordu jako VALID_MEMORY lub VALID_IO.
+
+Testy muszą osobno weryfikować status wywołania, wartość wskaźnika, liczbę wywołań FreePool, status FreePool oraz stan końcowy rekordu. Testy z atrapą firmware potwierdzą logikę VGK, ale nie dowiodą zachowania wszystkich rzeczywistych implementacji firmware.
+
+#### 9.15.7 Status i decyzja
+
+- Potwierdzono statusy GetBarAttributes w UEFI 2.10.
+- Potwierdzono, że GetBarAttributes przydziela Resources przez AllocatePool i że wywołujący ma zwolnić bufor przez FreePool.
+- Potwierdzono, że FreePool może zwrócić EFI_INVALID_PARAMETER, a samo wywołanie nie dowodzi zwolnienia.
+- Zidentyfikowano niespójność redakcyjną w opisie EFI_INVALID_PARAMETER GetBarAttributes: „Attributes” nie jest parametrem tej funkcji.
+- Zidentyfikowano niejednoznaczność nie-NULL Resources przy statusie błędu; bez dodatkowego kontraktu nie dereferencjonować i nie zwalniać na ślepo.
+- Aktualny enumerator PCI VGK sprawdza status FreePool i odrzuca częściowy inwentarz po błędzie sprzątania.
+- Aktualny kod nie implementuje GetBarAttributes i nie zmienia BAR.
+- Nie zmieniono kodu, ABI VGK_BOOT_INFO, wersji protokołu, testów ani zachowania startowego.
+
+**Decyzja audytowa:** przyszła obsługa BAR musi oddzielać status GetBarAttributes, stan wskaźnika Resources, status parsera oraz wynik FreePool. Wskaźnik nie może być dereferencjonowany ani zwalniany, jeśli jego własność nie jest potwierdzona. Błąd FreePool musi być widoczny jako błąd sprzątania, a nie sukces. Implementacja pozostaje wstrzymana do czasu rozwiązania granicy bufora z sekcji 9.14 i uzyskania pełnego kontraktu wyniku błędu.
