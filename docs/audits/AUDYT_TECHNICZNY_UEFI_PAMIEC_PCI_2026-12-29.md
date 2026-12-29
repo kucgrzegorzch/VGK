@@ -272,3 +272,97 @@ Dodatkowo sprawdzono `boot/uefi/bootx64.c`, `boot/uefi/uefi_services.h` i testy 
 - W aktualnym `bootx64.c` po enumeracji PCI następuje pobranie mapy UEFI, normalizacja i walidacja `VGK_BOOT_INFO`, a następnie preflight tablic stron. Nowe rekordy BAR muszą zostać wypełnione przed walidacją startową i muszą być uwzględnione w walidatorze kolizji/preflight, zanim jakikolwiek kod rozważy mapowanie.
 
 **Wniosek integracyjny:** dostępne są już potrzebne punkty zaczepienia UEFI i magazyn stały. Nie ma potrzeby przekazywania firmware-owych buforów dalej. Implementacja BAR wymaga jednak osobnej zmiany wersjonowanego protokołu startowego oraz testów parsera i walidatora; nie jest bezpieczną, lokalną zmianą samego skanera.
+
+
+### 9.12 Projekt rekordu zasobu BAR i tablicy w protokole startowym
+
+Przedstawiony niżej projekt jest propozycją do dalszego przeglądu, nie zatwierdzonym ABI ani implementacją. Sprawdzono go względem pełnej treści dokumentu nadrzędnego `docs/GLÓWNE_ZAŁOŻENIA_SYSTEMOWE.md` z gałęzi `design/main-system-principles` (blob SHA `a7d3d048c31e2e524bba92504261bf2e8e9466f9`). Dokument nadrzędny pozostał nietknięty.
+
+Zasady nadrzędne mają bezpośrednie zastosowanie:
+- bezpieczeństwo i kontrola uprawnień: rekord BAR nie przyznaje sterownikowi prawa dostępu ani mapowania;
+- integralność jądra: tylko znormalizowane wartości, żadnych wskaźników firmware;
+- kompatybilność bez osłabiania ochrony: nieznany zasób pozostaje niedostępny, zamiast wymuszać niebezpieczny fallback;
+- testowalność: każda klasa/status i granica musi mieć test pozytywny i negatywny;
+- kontrolowana zmiana: zmiana wersji `VGK_BOOT_INFO` wymaga osobnego PR, uzasadnienia, kontroli bezpieczeństwa i zatwierdzenia właściciela. Nie zmieniać dokumentu nadrzędnego w ramach implementacji BAR.
+
+#### 9.12.1 Zasada reprezentacji
+
+Rekomendowany model to jeden stały rekord na każdy logiczny slot BAR każdego wykrytego urządzenia, maksymalnie 6 rekordów na funkcję PCI. Przy obecnym limicie 128 funkcji daje to maksymalnie 768 rekordów. Slot zajęty przez górną połowę BAR 64-bit otrzymuje jawny status `CONTINUATION`; nie jest interpretowany jako niezależny BAR.
+
+Nie należy zakładać, że dowolny zwrócony przez firmware deskryptor da się bezstratnie sprowadzić do pojedynczej bazy. Parser powinien najpierw policzyć i sklasyfikować deskryptory. Jeśli dla logicznego BAR pojawi się liczba lub kombinacja deskryptorów, której projekt nie obsługuje, rekord ma status `UNKNOWN/AMBIGUOUS`, bez wyliczonego adresu do mapowania. W kolejnej wersji można dodać tablicę deskryptorów wieloelementowych, jeśli rzeczywiste urządzenia i specyfikacja będą tego wymagać; nie wolno po cichu zgubić części zakresów.
+
+#### 9.12.2 Proponowany układ rekordu
+
+Docelowy rekord powinien mieć jawny rozmiar 64 bajtów, bez wskaźników i bez zależności od rozmiaru wskaźnika kompilatora:
+
+| Pole | Typ | Znaczenie |
+|---|---|---|
+| `segment` | `uint16_t` | segment PCI |
+| `bus`, `device`, `function`, `bar_index` | po `uint8_t` | dokładna funkcja i logiczny indeks BAR |
+| `resource_type` | `uint8_t` | unknown / memory / I/O / bus-range |
+| `address_width` | `uint8_t` | unknown / 32 / 64 |
+| `general_flags` | `uint8_t` | surowe flagi deskryptora |
+| `type_flags` | `uint8_t` | surowe flagi specyficzne dla typu |
+| `reserved0` | `uint16_t` | zawsze zero |
+| `status` | `uint32_t` | enum statusu walidacji/odczytu |
+| `minimum` | `uint64_t` | surowe minimum z deskryptora |
+| `maximum` | `uint64_t` | surowe maksimum z deskryptora |
+| `translation_offset` | `uint64_t` | surowy offset translacji |
+| `length` | `uint64_t` | surowa długość z deskryptora |
+| `host_base` | `uint64_t` | baza CPU/host wyliczona wyłącznie po poprawnej walidacji; w przeciwnym razie zero |
+| `descriptor_count` | `uint32_t` | liczba deskryptorów odczytanych dla BAR |
+| `reserved1` | `uint32_t` | zawsze zero |
+
+Wymagane asercje ABI: `sizeof(VGK_PCI_BAR_RESOURCE) == 64` oraz `offsetof` dla pól adresowych i `host_base`. Nie używać `packed`; naturalne wyrównanie 64-bitowych pól daje opisany układ na docelowym ABI x86-64, a asercje mają wykryć każdą niezgodność. Wszystkie rekordy niewykorzystane muszą być wyzerowane bajt po bajcie.
+
+#### 9.12.3 Statusy i semantyka
+
+Minimalny zestaw statusów do rozważenia:
+- `UNAVAILABLE` — nie uzyskano danych; nie mapować;
+- `NO_RESOURCE` — poprawny brak zasobu dla tego slotu;
+- `VALID_IO` — poprawny zakres I/O; nie jest mapowaniem stron;
+- `VALID_MEMORY` — poprawny opis zasobu pamięci, ale nadal nie oznacza zgody na mapowanie;
+- `CONTINUATION` — slot jest drugą połową poprzedniego BAR 64-bit;
+- `UNSUPPORTED` — firmware nie udostępnia wymaganej metody lub deskryptora;
+- `READ_ERROR` — niepowodzenie `GetBarAttributes`;
+- `PARSE_ERROR` — niepoprawna lista deskryptorów;
+- `AMBIGUOUS` — kilka deskryptorów lub niejednoznaczna semantyka poza obsługiwanym kontraktem;
+- `OUT_OF_RANGE` — przepełnienie, wyjście poza fizyczny limit lub nieprawidłowy zakres;
+- `CONFLICT` — kolizja z innym obiektem lub typem pamięci;
+- `INCOMPLETE_SCAN` — inwentarz urządzeń/zasobów nie jest kompletny.
+
+Statusy muszą mieć jednoznaczną tabelę dozwolonych pól. Dla statusów innych niż `VALID_IO`/ `VALID_MEMORY` wszystkie pola pochodne, zwłaszcza `host_base`, muszą być zerowe. Nawet status `VALID_MEMORY` jest wyłącznie wynikiem walidacji opisu zasobu, a nie pozwoleniem na mapowanie. Zgoda na mapowanie wymaga osobnego, późniejszego mechanizmu polityki i kontroli kolizji.
+
+#### 9.12.4 Rozbudowa VGK_BOOT_INFO
+
+Proponowana rozbudowa:
+- dodać `VGK_BOOT_FLAG_PCI_BAR` i osobną flagę niekompletności BAR; nie przeciążać semantyki `PCI_TRUNCATED`, która dotyczy obecnie listy funkcji;
+- dodać `pci_bar_resource_count`, `pci_bar_resource_entry_size` oraz stałą tablicę `pci_bar_resources[VGK_BOOT_MAX_PCI_DEVICES * 6]`;
+- zwiększyć `VGK_BOOT_INFO_VERSION` z 5 na 6 dopiero w odrębnym PR, po aktualizacji wszystkich producentów i konsumentów (UEFI i przyszły BIOS), testów ABI oraz dokumentacji;
+- w razie braku flagi `PCI_BAR` wymagać zerowego licznika, rozmiaru i całej tablicy. Gdy flaga jest ustawiona, wymagać rozmiaru dokładnie równego 64, licznika nie większego niż 768, unikalności klucza (segment/BDF/BAR index), poprawnych statusów i zerowych pól zarezerwowanych;
+- wymagać, aby każdy rekord wskazywał istniejący rekord urządzenia w `pci_devices`. Rekordy `CONTINUATION` muszą mieć poprzedzający BAR 64-bit tego samego urządzenia. Nie akceptować indeksów poza 0..5 ani duplikatów;
+- jeśli skan urządzeń jest obcięty lub niekompletny, cały zestaw BAR musi być oznaczony jako niekompletny. Brak danych nie może być utożsamiany z brakiem urządzenia/BAR;
+- przy wersji 6 odrzucać wersję 5, dopóki jawnie nie zostanie zaprojektowana i przetestowana ścieżka zgodności wstecznej. Nie interpretować starej struktury jako nowej.
+
+Ważna uwaga projektowa: dodanie tablicy 768 × 64 B zwiększy strukturę startową o 49 152 bajty. Należy sprawdzić, czy globalny obiekt `boot_info`, mapa pamięci i jego zakres rezerwacji są nadal poprawne; ponownie przeliczyć wpływ rozmiaru struktury na mapowanie, walidację i limit pamięci. Nie wystarczy zmienić samą definicję nagłówka.
+
+#### 9.12.5 Warunki walidacji przed uznaniem rekordu za poprawny
+
+1. Zweryfikować zgodność segmentu/BDF z dokładnie jednym rekordem urządzenia i prawidłowy logiczny indeks BAR.
+2. Zweryfikować typ nagłówka i reguły BAR 32-/64-bit, w tym parzystość/ciągłość slotu 64-bit i oznaczenie drugiego slotu jako continuation.
+3. Dla listy firmware sprawdzić dozwolone typy i długości deskryptorów, końcowy End Tag, twardy limit odczytu, brak nieznanych pól krytycznych oraz zwolnienie bufora na każdej ścieżce.
+4. Zachować surowe minimum, maksimum, translation offset i length. Wyliczać `host_base` wyłącznie według normatywnej semantyki deskryptora i tylko wtedy, gdy zakres jest jednoznaczny. Nie zakładać, że `minimum` zawsze jest gotową bazą host bez uwzględnienia translacji.
+5. Wymagać długości niezerowej, braku overflow dla wszystkich obliczeń, zgodności zakresu z fizyczną szerokością adresowania CPU i braku nieobsługiwanej translacji.
+6. Sprawdzić zgodność z mapą UEFI: zakres BAR nie może pokrywać się z RAM używalnym, jądrem, mapą, boot info, pulą stron, framebufferem, ACPI, APIC ani innym zastrzeżonym obiektem. Nie zakładać, że samo oznaczenie BAR przez firmware uprawnia do nadpisania istniejącego typu pamięci.
+7. Zachować typ I/O odrębnie od MMIO. Nie przekazywać I/O do page-table buildera.
+8. Wymagać jednoznacznych atrybutów cache i zgodności z PAT/MTRR przed przyszłym mapowaniem MMIO. W obecnym etapie nie mapować żadnego BAR.
+
+#### 9.12.6 Ograniczenia i decyzje pozostawione do osobnego przeglądu
+
+- Maksimum 768 rekordów zakłada obecny limit 128 funkcji i sześć logicznych slotów na funkcję. Zmiana limitu urządzeń wymaga przeliczenia tablicy i rozmiaru struktury.
+- Pojedynczy rekord na slot celowo nie reprezentuje wielu zakresów dla jednego BAR. W takim przypadku rekord jest `AMBIGUOUS`; nie wolno redukować danych do pierwszego deskryptora.
+- Semantyka `host_base` musi zostać sprawdzona z dokładnym tekstem specyfikacji UEFI/ACPI przed kodowaniem. Jeżeli nie da się jednoznacznie wyznaczyć bazy CPU, pozostawić zero i status `AMBIGUOUS`.
+- Flagi, które dotyczą właściwości pamięci (np. prefetchable), muszą być przechowywane surowo i interpretowane tylko dla właściwego typu zasobu. Nie wolno używać maski `Supports` jako atrybutów przydzielonego zakresu.
+- Przed implementacją trzeba sprawdzić kontrakt BIOS: wspólny protokół startowy ma być niezależny od UEFI. Jeśli BIOS nie może pozyskać równoważnych danych, powinien jawnie raportować brak wsparcia/nieznane, nie tworzyć fikcyjnych rekordów.
+
+**Status sekcji 9.12:** projekt do przeglądu; nie zmienia kodu, wersji protokołu, testów ani zachowania startowego. Wymaga jeszcze niezależnej kontroli semantyki adresów i atrybutów oraz sprawdzenia rozmiaru obiektu startowego. Zgodność z nadrzędnymi zasadami oceniono na poziomie projektu; nie jest to zatwierdzenie zmiany ani zgoda na merge.
