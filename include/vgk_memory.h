@@ -8,6 +8,7 @@
 
 #define VGK_MEMORY_PAGE_SIZE UINT64_C(4096)
 #define VGK_MEMORY_MAX_RANGES 16384U
+#define VGK_MEMORY_MAX_ALLOCATIONS 128U
 
 typedef enum {
     VGK_MEMORY_OK = 0,
@@ -18,7 +19,9 @@ typedef enum {
     VGK_MEMORY_RANGE_CAPACITY,
     VGK_MEMORY_OUT_OF_RANGE,
     VGK_MEMORY_DOUBLE_FREE,
-    VGK_MEMORY_OVERFLOW
+    VGK_MEMORY_OVERFLOW,
+    VGK_MEMORY_ALLOCATION_CAPACITY,
+    VGK_MEMORY_ALLOCATION_NOT_FOUND
 } VGK_MEMORY_RESULT;
 
 typedef struct {
@@ -38,11 +41,13 @@ typedef struct {
  */
 VGK_MEMORY_RESULT vgk_memory_init(const VGK_BOOT_INFO *boot_info);
 
+/* At most VGK_MEMORY_MAX_ALLOCATIONS blocks may be outstanding at once. */
 VGK_MEMORY_RESULT vgk_memory_alloc_pages(
     uint64_t page_count,
     uint64_t alignment_pages,
     uint64_t *physical_address);
 
+/* Free requires the exact address and page count returned by alloc. */
 VGK_MEMORY_RESULT vgk_memory_free_pages(
     uint64_t physical_address,
     uint64_t page_count);
