@@ -9,7 +9,6 @@ typedef struct {
 
 /* Exact outstanding blocks; this early allocator is single-core only. */
 static VGK_MEMORY_RANGE active_allocations[VGK_MEMORY_MAX_ALLOCATIONS];
-static size_t active_allocation_count;
 
 static VGK_MEMORY_RANGE managed_ranges[VGK_MEMORY_MAX_RANGES];
 static VGK_MEMORY_RANGE free_ranges[VGK_MEMORY_MAX_RANGES];
@@ -424,7 +423,6 @@ VGK_MEMORY_RESULT vgk_memory_alloc_pages(
 
         active_allocations[allocation_slot].base = aligned_base;
         active_allocations[allocation_slot].page_count = page_count;
-        ++active_allocation_count;
         available_pages -= page_count;
         *physical_address = aligned_base;
         return VGK_MEMORY_OK;
@@ -550,7 +548,6 @@ VGK_MEMORY_RESULT vgk_memory_free_pages(
     available_pages += page_count;
     active_allocations[allocation_index].base = 0;
     active_allocations[allocation_index].page_count = 0;
-    --active_allocation_count;
     return VGK_MEMORY_OK;
 }
 
