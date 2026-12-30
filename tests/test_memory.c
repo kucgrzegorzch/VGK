@@ -118,11 +118,6 @@ int main(void)
            VGK_MEMORY_NO_MEMORY);
     EXPECT(first_allocation == 0U);
 
-    if (failures != 0) {
-        fprintf(stderr, "VGK memory allocator: %d test(s) failed\n", failures);
-        return 1;
-    }
-
     /* ACPI RSDP may straddle a page boundary: reserve both pages. */
     boot_info.flags = VGK_BOOT_FLAG_ACPI;
     boot_info.acpi_rsdp_address = UINT64_C(0x150FF0);
@@ -173,6 +168,11 @@ int main(void)
     memory_map[2].length -= PAGE;
     EXPECT(vgk_memory_init(&boot_info) == VGK_MEMORY_BAD_MAP);
     memory_map[2].length += PAGE;
+
+    if (failures != 0) {
+        fprintf(stderr, "VGK memory allocator: %d test(s) failed\n", failures);
+        return 1;
+    }
 
     puts("OK: allocator stron pamieci – zakresy, wyrownanie, scalanie i ochrona przed podwojnym zwolnieniem.");
     return 0;
