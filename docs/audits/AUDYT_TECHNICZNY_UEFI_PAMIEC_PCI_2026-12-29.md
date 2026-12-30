@@ -1029,6 +1029,68 @@ Nie zaleca się zmiany kontraktu ani dodawania ograniczeń bez sprawdzenia ich z
 
 **Decyzja audytowa:** normalizacja UEFI i wczesny alokator mają kilka warstw ochrony przed błędnymi zakresami, przepełnieniami, nakładaniem się deskryptorów i ponownym przydzieleniem obszarów krytycznych. Nadal obowiązuje zaufanie do dostępności adresów przekazanych przez lądownik. Walidator protokołu nie sprawdza wszystkich przecięć zakresów, a testy jednostkowe nie dowodzą poprawności mapowania na rzeczywistym sprzęcie. Przed rozszerzeniem wykorzystania pamięci wymagane są jawne reguły własności i dostępności zakresów oraz test integracyjny przejścia lądownik–jądro.
 
+## 9.27 Kontrola zgodności mapowania pamięci z rzeczywistym stanem procesora i aktywnymi tablicami stron
+
+**Zakres i podstawa kontroli:** przegląd kodu na branchu `docs/audit-uefi-memory-pci-2026-12-29`, w tym `boot/uefi/bootx64.c`, `boot/uefi/uefi_kernel_entry.S`, `boot/entry_native.S`, `src/kernel_native.c`, `src/paging.c`, `src/paging_state.c`, `include/vgk_paging_state.h`, `include/vgk_boot_info.h`, testów stronicowania oraz workflow `.github/workflows/uefi-stage0.yml`. Nie zmieniano kodu, ABI, testów ani ustawień rejestrów procesora.
+
+### 1. Stan odziedziczony i przejście z lądownika do jądra
+
+- Lądownik kończy pracę usług UEFI przez `ExitBootServices()`, a po sukcesie wywołuje `vgk_uefi_enter_kernel()`.
+- Mostek `uefi_kernel_entry.S` wykonuje `cli`, `cld`, przekazuje wskaźnik `VGK_BOOT_INFO` w RDI, zeruje RBP i skacze do punktu wejścia ELF. Nie zapisuje CR0, CR3, CR4 ani EFER i nie przełącza korzenia tablic stron.
+- Właściwe wejście natywne w `entry_native.S` przygotowuje stos jądra przed wywołaniem C. Oznacza to, że kod wejściowy i wczesne funkcje C działają na mapowaniu odziedziczonym z firmware.
+- Po sukcesie `ExitBootServices()` lądownik nie korzysta już z usług UEFI. Samo zakończenie usług nie oznacza jednak przełączenia na tablice VGK.
+
+### 2. Odczyt i walidacja stanu CPU
+
+- `vgk_paging_state_capture()` odczytuje CR0, CR3 i CR4 instrukcjami MOV-from-CR, EFER przez RDMSR oraz możliwości procesora przez CPUID. Funkcja jest tylko do odczytu; nie zapisuje rejestrów i nie wykonuje unieważniania TLB.
+- Dekoder wymaga aktywnego trybu chronionego i stronicowania (CR0.PE/PG), CR4.PAE oraz EFER.LME/LMA. Sprawdza zgodność szerokości adresu fizycznego, adresu korzenia CR3, obsługę aktywnych funkcji NX, PCID, LA57, SMEP i SMAP.
+- Stan jest raportowany diagnostycznie. Budowniczy czteropoziomowy jest dopuszczany wyłącznie przy aktywnym stronicowaniu, wyłączonym LA57 oraz obsłudze i aktywnym EFER.NXE.
+- LA57 (stronicowanie pięciopoziomowe) jest rozpoznawane, ale jeśli jest aktywne, budowanie własnych tablic zostaje zablokowane. Budowniczy `src/paging.c` jest czteropoziomowy i sprawdza kanoniczność adresów według 48-bitowego układu czteropoziomowego.
+- PCID i PGE są odczytywane/raportowane; kod rozpoznaje aktywne PCID i waliduje bity CR3 stosownie do jego stanu. Nie znaleziono przełączenia na nowy CR3 ani procedury zarządzania TLB dla takiego przełączenia.
+- CR0.WP jest odczytywany i raportowany, lecz nie stanowi warunku dopuszczenia budowniczego. Zatem kod nie wymaga obecnie jawnie aktywnej ochrony zapisu do stron tylko do odczytu przez nadzorcę przed przyszłym użyciem mapowań.
+- SMEP/SMAP są rozpoznawane i ich aktywne bity muszą odpowiadać możliwościom CPUID. Nie są jednak włączane przez VGK w tym etapie. Nie stwierdzono aktywacji ani konfiguracji dodatkowych funkcji ochronnych CR4 przez kod budowniczego.
+
+### 3. Zakresy przygotowywane w nieaktywnych tablicach
+
+Budowniczy `build_inactive_page_tables()` przygotowuje mapowania tożsamościowe (adres wirtualny równy fizycznemu) dla:
+- segmentów ELF jądra, z prawami wynikającymi z flag segmentu; segmenty zapisywalne i niewykonywalne obejmują stos jądra, którego położenie jest sprawdzane;
+- struktury `VGK_BOOT_INFO` i znormalizowanej mapy pamięci — tylko odczyt, NX;
+- obszaru RSDP ACPI — tylko odczyt, NX, po walidacji jego zawartości;
+- puli tablic stron — odczyt/zapis, NX, aby budowniczy mógł korzystać z własnej puli;
+- framebufferu GOP — odczyt/zapis, NX i PCD+PWT wyłącznie po sprawdzeniu, że efektywny typ PAT entry 3 jest UC (w przeciwnym razie mapowanie framebufferu jest pomijane);
+- zweryfikowanych okien MMIO APIC — mapowanie UC, RW, NX przez odrębny mechanizm APIC.
+
+Wpisy pośrednie tablic są tworzone jako present+writable, bez ustawienia U/S, a wpisy liści są nadzorcy (supervisor). Kod odrzuca strony RW+X, niezgodne aliasy praw zapisu/wykonania i niektóre konflikty typów pamięci. Duże strony są odrzucane przez ten budowniczy.
+
+To są jednak wyłącznie tablice przygotowane w pamięci. Kod jawnie stwierdza, że nie ładuje ich do CR3 i nie zmienia rejestrów ochronnych. Nie wolno więc opisywać tych zakresów jako już działających mapowań VGK. W czasie budowania i po nim aktywne pozostaje mapowanie odziedziczone z firmware.
+
+### 4. Zakresy i zależności nieobjęte pełnym dowodem
+
+- Nie wykazano, że wszystkie adresy używane przed ewentualnym przyszłym przełączeniem CR3 będą obecne w przyszłym zestawie mapowań: dotyczy to m.in. kodu wykonującego przełączenie, stosu bieżącego, struktur i tablic wymaganych bezpośrednio po zmianie.
+- RSDP jest mapowany w nieaktywnych tablicach, ale nie oznacza to automatycznego mapowania wszystkich tabel ACPI. Odczyt/parsowanie ACPI i przygotowanie planu APIC odbywa się wcześniej, przy mapowaniu odziedziczonym.
+- Brak odrębnego testu integracyjnego, który uruchamia VGK na własnym CR3 i sprawdza dostępność wszystkich krytycznych obiektów po przełączeniu. Brak testu sprzętowego na rzeczywistych platformach UEFI.
+- W kodzie mapującym nie ma pełnego audytu kolizji każdego mapowanego zakresu z każdym innym obszarem protokołu i firmware; część walidacji pochodzi z preflightu, walidatorów pamięci, framebufferu i APIC. Nie jest to dowód poprawności każdego możliwego aliasu/kolizji na sprzęcie.
+- Ponieważ nowe tablice nie są aktywowane, nie przeprowadzono w tym etapie dowodu poprawnego zachowania TLB, PCID, globalnych wpisów ani atomowego przejścia z mapowania firmware na mapowanie VGK.
+
+### 5. Pokrycie testami i CI
+
+- `tests/test_paging.c` sprawdza budowanie czteropoziomowych tablic, kanoniczne granice adresów, limity adresów fizycznych, NX, W^X, aliasy fizyczne, flagi cache, mapowania MMIO, błędne wpisy pośrednie i wyczerpanie puli. Test nie aktywuje tablic przez CR3.
+- `tests/test_paging_state.c` sprawdza dekoder migawki CR0/CR3/CR4/EFER i CPUID, w tym niespójny stan CPU, NXE, LA57, PCID, SMEP/SMAP i szerokość adresu fizycznego. Jest to test czystego dekodera z wartościami syntetycznymi; nie wykonuje uprzywilejowanych odczytów rejestrów.
+- Testy preflightu, zakresów i wymagań tablic sprawdzają kalkulację i walidację mapowań oraz pojemności, ale nie wykonują przełączenia CR3.
+- Nie istnieje `tests/test_uefi_paging.c`. Workflow `uefi-stage0.yml` uruchamia testy budowniczego i dekodera stanu oraz QEMU/OVMF z osobnym obrazem sprawdzającym odczyt stanu stronicowania i jego stabilność. Ten test potwierdza odczyt bez zmiany rejestrów; nie jest testem przejścia na tablice VGK.
+- QEMU/OVMF używa określonej konfiguracji emulowanej (m.in. q35, 1 GiB RAM, `qemu64`, xHCI). Wynik CI nie dowodzi działania na fizycznych procesorach Intel/AMD ani na wszystkich implementacjach firmware.
+
+### 6. Wnioski audytowe
+
+1. Obecny start VGK zależy od odziedziczonego mapowania firmware; mostek wejściowy nie zmienia CR3 ani trybu stronicowania.
+2. VGK potrafi odczytać i walidować wybrane elementy stanu procesora oraz bezpiecznie odrzuca aktywne LA57 i brak NXE przed budowaniem czteropoziomowych tablic.
+3. Własne tablice obejmują istotne obiekty startowe, segmenty jądra, stos, pulę, RSDP, GOP i zweryfikowane okna APIC, lecz pozostają nieaktywne.
+4. CR0.WP jest raportowane, ale nie jest wymagane przez warunek dopuszczenia budowniczego; należy rozstrzygnąć jego wymagany stan przed aktywacją ochronnych mapowań.
+5. Najważniejszym brakującym dowodem jest kontrolowany test integracyjny przyszłego przełączenia CR3, obejmujący ciągłość wykonywania, stos, mapę, boot info, tablice, framebuffer/ACPI/APIC, prawa stron i zachowanie TLB.
+6. Nie wykazano błędu wykonania ani exploita; opisane punkty są ograniczeniami obecnego zakresu i brakami dowodowymi, a nie stwierdzeniem, że system już przełącza tablice niepoprawnie.
+
+**Decyzja audytowa:** własny budowniczy czteropoziomowych tablic stron i diagnostyczny odczyt stanu CPU istnieją, ale VGK nie aktywuje tych tablic. Nie należy przechodzić do użycia własnego CR3, dopóki nie zostanie ustalony pełny kontrakt mapowania na granicy przejścia, rozstrzygnięty wymagany stan CR0.WP oraz przygotowany test integracyjny przełączenia i działania po nim. Nie zmieniono kodu, ABI, testów ani zachowania startowego.
+
 ## 10. Wnioski i kolejność prac
 
 1. Zachować obecny skaner PCI jako ograniczoną inwentaryzację tylko do odczytu.
