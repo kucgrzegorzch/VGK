@@ -931,6 +931,104 @@ Nie zaleca się wprowadzania zmian ABI ani automatycznego odrzucania nieznanych 
 
 **Decyzja audytowa:** bieżący walidator zapewnia istotną kontrolę strukturalną i spójności danych PCI, ale nie stanowi dowodu kompletności inwentarza ani bezpieczeństwa dowolnego adresu przekazanego do jądra. Stan PCI z licznikiem zero pozostaje niejednoznaczny. Przed wykorzystaniem inwentarza do decyzji o uruchamianiu sterowników wymagane są jawne metadane kompletności, rozszerzone testy negatywne oraz osobny przegląd kontraktu zaufania dla adresu struktury startowej.
 
+### 9.26. Kontrola bezpieczeństwa zakresów pamięci przekazywanych przez lądownik UEFI
+
+#### 9.26.1. Zakres kontroli i źródła
+
+Sprawdzono aktualne pliki gałęzi audytowej:
+- `include/vgk_boot_info.h` — kontrakt startowy i kontrola zakresów w `vgk_boot_info_is_valid()`;
+- `boot/uefi/uefi_memory_map.c` oraz `boot/uefi/uefi_memory_map.h` — normalizacja mapy firmware;
+- `boot/uefi/bootx64.c` — tworzenie protokołu, pobieranie końcowej mapy i przekazanie sterowania;
+- `src/memory.c` oraz `include/vgk_memory.h` — wczesny alokator stron fizycznych;
+- `src/kernel_native.c` — kolejność walidacji i inicjalizacji pamięci;
+- `tests/test_uefi_memory_map.c`, `tests/test_memory.c`, `tests/test_boot_info.c` oraz `tests/test_elf_loader.c` — pokrycie testowe.
+
+To jest audyt dokumentacyjny. Nie zmieniono kodu, kontraktu startowego, ABI ani testów.
+
+#### 9.26.2. Normalizacja mapy pamięci UEFI
+
+`vgk_uefi_normalize_memory_map()` sprawdza między innymi:
+- niepuste wskaźniki i bufor wejściowy/wyjściowy;
+- wersję deskryptora równą 1, minimalny rozmiar i wyrównanie kroku deskryptora;
+- zgodność rozmiaru bufora z krokiem deskryptora;
+- szerokość adresu fizycznego w zakresie 32–52 bitów;
+- wyrównanie początku deskryptora do strony 4 KiB, niezerową liczbę stron i brak przepełnienia mnożenia/dodawania;
+- położenie całego zakresu poniżej limitu adresowania CPU;
+- brak nakładania zakresów po sortowaniu według adresu.
+
+Kopiuje tylko zdefiniowany prefiks deskryptora, więc rozszerzony krok deskryptora firmware nie powoduje odczytu pól spoza znanego prefiksu. Nieznane typy pamięci są normalizowane jako RESERVED, a nie jako pamięć wolna. Tylko typ UEFI Conventional Memory staje się VGK_MEMORY_USABLE.
+
+Po sortowaniu sąsiednie zakresy mogą stykać się granicami, ale nie mogą na siebie nachodzić. Normalizator nie scala ich; zachowuje osobne wpisy.
+
+#### 9.26.3. Walidacja mapy w protokole startowym
+
+`vgk_boot_info_is_valid()` sprawdza, czy adres mapy i rozmiar są niezerowe, rozmiar jest wielokrotnością rozmiaru wpisu, adres jest wyrównany do 8 bajtów, a dodanie rozmiaru nie przepełnia 64-bitowego zakresu. Wymaga też co najmniej jednego wpisu.
+
+Ta kontrola dotyczy arytmetyki i kształtu bufora. Nie odczytuje wszystkich wpisów mapy i nie potwierdza ich fizycznej dostępności. Nie sprawdza też w samym protokole, czy cały zakres mapy mieści się poniżej szerokości adresu fizycznego CPU; tę kontrolę wykonuje normalizator UEFI po stronie producenta.
+
+Walidator protokołu nie sprawdza ogólnego nakładania się mapy pamięci z zakresem jądra, strukturą startową ani framebufferem. Część tych zakresów jest później wyłączana z alokatora stron, ale nie jest to równoznaczne z dowodem, że wszystkie bufory są poprawnie umieszczone i mapowane przed pierwszym odczytem.
+
+#### 9.26.4. Ochrona zakresów w alokatorze jądra
+
+`vgk_memory_init()` ponownie wywołuje walidator protokołu, oblicza liczbę wpisów mapy i odrzuca mapę pustą lub większą niż `VGK_MEMORY_MAX_RANGES`. Następnie odczytuje wpisy mapy i sprawdza:
+- niezerową długość;
+- brak przepełnienia końca zakresu;
+- wyrównanie początku i długości do strony 4 KiB;
+- uporządkowanie rosnące i brak nakładania się kolejnych wpisów.
+
+Do listy zakresów zarezerwowanych dodaje strukturę startową, mapę pamięci, pulę tablic stron, każdy segment jądra, framebuffer (jeśli występuje) i obszar dwóch stron wokół RSDP ACPI (jeśli występuje). Zakresy zarezerwowane są sortowane, a przy budowaniu listy wolnych stron odejmowane od wpisów oznaczonych jako USABLE. Alokator nie udostępnia więc ponownie tych obszarów, nawet jeśli firmware oznaczył je jako pamięć użyteczną.
+
+Dodatkowo cała pula tablic stron musi mieścić się w ciągłym obszarze wpisów typu VGK_MEMORY_BOOTLOADER. Kontrola potrafi przejść przez kilka kolejnych wpisów tego typu; luka lub inny typ w środku puli powoduje odrzucenie mapy.
+
+#### 9.26.5. Granice ochrony przed nakładaniem i błędnymi adresami
+
+Ochrona alokatora jest istotna, ale nie rozwiązuje wszystkich problemów kontraktu:
+- walidator protokołu sprawdza nakładanie puli tablic stron z jądrem, mapą i strukturą startową, lecz nie sprawdza analogicznych przecięć wszystkich pozostałych par zakresów;
+- alokator wyłącza poszczególne zakresy z pamięci wolnej, ale samo wyłączenie nie dowodzi, że mapa pamięci, struktura startowa lub framebuffer są dostępne do odczytu/zapisu pod przekazanymi adresami;
+- normalizator ogranicza zakresy deskryptorów do fizycznej szerokości adresowania CPU, lecz sam adres bufora mapy i adres struktury startowej wymagają poprawnego mapowania w środowisku wykonania;
+- `vgk_memory_init()` dereferencjonuje adres mapy po sprawdzeniu pól struktury. Nie ma w nim mechanizmu bezpiecznego odczytu z dowolnego nieznanego adresu ani przechwytywania błędu strony podczas tego odczytu;
+- RSDP i framebuffer są kontrolowane odrębnymi ścieżkami. Rezerwacja zakresu w alokatorze zapobiega przydzieleniu tych stron jako RAM, ale nie zastępuje walidacji ich zawartości ani dostępności.
+
+Zaufanie do adresów mapy i struktury startowej pozostaje zatem częścią kontraktu między lądownikiem a jądrem. Przyjęty model zakłada, że lądownik przekazuje prawidłowe, dostępne obszary pamięci. Silniejsza ochrona wymagałaby osobnego mechanizmu mapowania i kontrolowanego odczytu.
+
+#### 9.26.6. Pokrycie testami
+
+`tests/test_uefi_memory_map.c` sprawdza normalizację i odrzucanie między innymi: nieznanej wersji deskryptora, zbyt małego kroku, zbyt małego bufora wynikowego, nakładających się zakresów, przepełnienia adresu, zerowej liczby stron, niewyrównanego początku oraz zakresu poza limitem fizycznym i przekraczającego ten limit. Sprawdza też poprawną obsługę rozszerzonego kroku deskryptora i nieznanych typów jako RESERVED.
+
+`tests/test_memory.c` sprawdza wczesny alokator: błędne i nachodzące zakresy mapy, nieprawidłowe wyrównanie, rezerwację pamięci jądra, struktury startowej, mapy, puli tablic stron, framebufferu i obszaru ACPI, ciągłość puli w pamięci lądownika, alokację i zwalnianie stron oraz ochronę przed podwójnym zwolnieniem. Testuje też dynamicznie powiększoną pulę tablic stron oraz przypadek, w którym pula wykracza o stronę poza obszar oznaczony jako pamięć lądownika.
+
+`tests/test_boot_info.c` obejmuje wybrane przepełnienia zakresów mapy, jądra i puli oraz przecięcia puli z jądrem, mapą, strukturą startową i framebufferem. Nie jest to pełna macierz przecięć wszystkich zakresów protokołu.
+
+`tests/test_elf_loader.c` sprawdza ograniczenia tabeli nagłówków programu ELF, rozmiary segmentów, przepełnienia, wyrównanie, flagi, nakładanie stron segmentów oraz zwalnianie wcześniejszych alokacji po błędzie.
+
+Testy są testami jednostkowymi z kontrolowanymi buforami i atrapami. Nie dowodzą, że dowolny adres fizyczny przekazany przez firmware będzie dostępny na rzeczywistym sprzęcie, ani nie zastępują testów integracyjnych całego przejścia UEFI do jądra.
+
+#### 9.26.7. Zalecenia dla osobnej zmiany implementacyjnej
+
+1. Utrzymać kontrolę limitu fizycznego w normalizatorze UEFI i dodać testy graniczne dla każdej obsługiwanej szerokości adresowania, jeśli zmieni się zakres wspieranych CPU.
+2. Jawnie opisać w kontrakcie, które adresy są fizyczne, które są bezpośrednio dereferencjonowane po przejściu do jądra i jakie mapowanie musi być wtedy aktywne.
+3. Rozważyć wspólną walidację przecięć wszystkich istotnych zakresów: struktury startowej, mapy, segmentów jądra, puli tablic stron i framebufferu. Zależności ACPI należy oceniać oddzielnie, z uwzględnieniem rzeczywistej długości RSDP.
+4. Dodać testy negatywne dla nakładania mapy z jądrem i strukturą startową oraz dla granic mapy względem limitu fizycznego w samym kontrakcie, jeśli takie reguły zostaną przyjęte.
+5. Utrzymać rezerwowanie wszystkich obszarów krytycznych w alokatorze, nawet jeśli wpis firmware oznacza je jako USABLE.
+6. Rozważyć kontrolowany test integracyjny, który sprawdza, że bufor mapy, struktura startowa i pula pozostają dostępne po ExitBootServices oraz że jądro nie dereferencjonuje niezweryfikowanych zakresów przed zakończeniem walidacji.
+
+Nie zaleca się zmiany kontraktu ani dodawania ograniczeń bez sprawdzenia ich zgodności z dokumentem nadrzędnym VGK i z przyszłą ścieżką startową BIOS.
+
+#### 9.26.8. Status i decyzja audytowa
+
+- Potwierdzono kontrolę rozmiaru, wyrównania, przepełnień i fizycznego limitu adresowania w normalizatorze UEFI.
+- Potwierdzono sortowanie mapy oraz odrzucanie nakładających się deskryptorów.
+- Potwierdzono, że nieznane typy pamięci są traktowane jako RESERVED, a nie jako wolne.
+- Potwierdzono, że alokator ponownie sprawdza strukturę protokołu i waliduje wpisy mapy przed udostępnieniem stron.
+- Potwierdzono wyłączanie z alokacji struktury startowej, mapy, puli tablic stron, segmentów jądra, framebufferu i obszaru ACPI.
+- Potwierdzono wymóg, by pula tablic stron w całości należała do pamięci oznaczonej jako pamięć lądownika.
+- Stwierdzono, że kontrola przecięć zakresów w protokole nie obejmuje wszystkich możliwych par obszarów.
+- Stwierdzono, że poprawność arytmetyczna adresu nie jest równoznaczna z potwierdzeniem jego mapowalności i dostępności.
+- Testy obejmują ważne przypadki negatywne, lecz nie sprawdzają wszystkich przecięć i rzeczywistego zachowania na fizycznym firmware.
+- Nie zmieniono kodu, ABI, testów ani zachowania startowego.
+
+**Decyzja audytowa:** normalizacja UEFI i wczesny alokator mają kilka warstw ochrony przed błędnymi zakresami, przepełnieniami, nakładaniem się deskryptorów i ponownym przydzieleniem obszarów krytycznych. Nadal obowiązuje zaufanie do dostępności adresów przekazanych przez lądownik. Walidator protokołu nie sprawdza wszystkich przecięć zakresów, a testy jednostkowe nie dowodzą poprawności mapowania na rzeczywistym sprzęcie. Przed rozszerzeniem wykorzystania pamięci wymagane są jawne reguły własności i dostępności zakresów oraz test integracyjny przejścia lądownik–jądro.
+
 ## 10. Wnioski i kolejność prac
 
 1. Zachować obecny skaner PCI jako ograniczoną inwentaryzację tylko do odczytu.
