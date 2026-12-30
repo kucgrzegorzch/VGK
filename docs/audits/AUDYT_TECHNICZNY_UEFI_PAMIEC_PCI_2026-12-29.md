@@ -448,6 +448,147 @@ Przyszłe testy powinny obejmować atrapę usług Boot Services rejestrującą k
 - Kod VGK: `boot/uefi/bootx64.c`, `boot/uefi/uefi_pci.c`, `boot/uefi/uefi_services.h`, `boot/uefi/uefi_kernel_entry.S`, `src/kernel_native.c` (gałąź audytu).
 - UEFI Specification 2.10, rozdział 7.4.6 — `GetMemoryMap()` i `ExitBootServices()`, wymóg aktualnego MapKey, ponowienie po `EFI_INVALID_PARAMETER` i ograniczenie użycia usług po pierwszej próbie: https://uefi.org/specs/UEFI/2.10/07_Services_Boot_Services.html
 
+### 9.22. Pokrycie testami enumeracji PCI i przejścia UEFI
+
+#### 9.22.1. Zakres kontroli
+
+Sprawdzono rzeczywiste pliki testowe, reguły Makefile, konfigurację GitHub Actions oraz aktualne wykonanie workflow dla commitu audytowego. Rozdzielono:
+- testy jednostkowe logiki PCI;
+- testy układu ABI usług UEFI;
+- testy normalizacji mapy pamięci;
+- budowanie i uruchomienie obrazu UEFI w QEMU/OVMF;
+- testy całej kolejności startu oraz przejścia ExitBootServices.
+
+Samo istnienie pliku testowego lub wpisu w workflow nie jest traktowane jako dowód, że dany przypadek jest pokryty. Oceniono sprawdzane warunki i rzeczywiste kroki CI.
+
+#### 9.22.2. Test jednostkowy enumeratora PCI
+
+Plik `tests/test_uefi_pci.c` tworzy atrapy dwóch urządzeń i usług UEFI. Testuje:
+- odczyt identyfikacji PCI i dekodowanie BDF;
+- zachowanie pełnej wartości Header Type, w tym bitu wielofunkcyjności;
+- dekodowanie klasy urządzenia;
+- poprawną enumerację dwóch uchwytów PCI I/O;
+- zachowanie identyfikatorów i lokalizacji urządzeń;
+- zwolnienie bufora uchwytów przez FreePool;
+- zbyt małą pojemność bufora wynikowego i częściowy licznik;
+- zerową pojemność;
+- błąd FreePool oraz odrzucenie częściowego inwentarza.
+
+Test jest uruchamiany przez cel Makefile `uefi-pci-test`, a workflow `VGK Native UEFI Stage 0` wykonuje ten cel jako krok „Test UEFI PCI configuration access”.
+
+Granice tego testu:
+- atrapa LocateHandleBuffer zawsze zwraca dwa uchwyty i nie symuluje EFI_NOT_FOUND ani innych statusów błędu;
+- HandleProtocol w teście nie ma ścieżki błędu dla uchwytów zwróconych przez atrapę;
+- Pci.Read i GetLocation nie są testowane z błędami ani z częściowo uszkodzonymi danymi;
+- nie ma testu duplikatów BDF;
+- nie ma testu zmiany bazy uchwytów między migawkami;
+- nie ma testu mostków, rekurencji topologii ani pojawienia się urządzeń po Start() sterownika magistrali;
+- nie ma testu ConnectController, ponieważ aktualna ścieżka go nie wywołuje;
+- nie ma testu równoległych lub etapowych zmian enumeracji.
+
+Wniosek: istniejący test potwierdza podstawową ścieżkę odczytu dwóch już udostępnionych uchwytów i wybrane przypadki pojemności/sprzątania. Nie dowodzi kompletności enumeracji ani odporności na wszystkie statusy i anomalie firmware.
+
+#### 9.22.3. Test układu tabeli Boot Services
+
+Plik `tests/test_uefi_services_abi.c` sprawdza konkretne przesunięcia pól w strukturze prefiksu Boot Services, między innymi:
+- AllocatePages;
+- GetMemoryMap;
+- FreePool;
+- HandleProtocol;
+- ExitBootServices;
+- LocateHandleBuffer.
+
+Sprawdza także rozmiary wybranych struktur UEFI. Workflow uruchamia ten test przez `uefi-services-abi-test`.
+
+Test potwierdza zachowanie wymaganych przesunięć ABI w kompilacji testowej. Nie potwierdza poprawności działania usług firmware, nie testuje ich statusów i nie wykonuje połączenia sterowników. Nie jest testem kolejności startu. Nie dodaje też typowanego pola ConnectController do prefiksu VGK.
+
+#### 9.22.4. Testy mapy pamięci i obrazu UEFI
+
+`tests/test_uefi_memory_map.c`, uruchamiany przez `uefi-memory-map-test`, testuje normalizację i walidację danych deskryptorów mapy pamięci na kontrolowanych buforach. Obejmuje między innymi nieprawidłowe rozmiary/stride, ograniczenia pojemności, zakresy i nieprawidłowe dane wejściowe.
+
+Ten test nie wywołuje rzeczywistego `GetMemoryMap()` ani `ExitBootServices()`. Nie symuluje zmiany MapKey, EFI_INVALID_PARAMETER przy wyjściu, częściowego wyłączenia Boot Services ani ponawiania wyjścia.
+
+`tests/check_uefi_image.py` sprawdza strukturalne właściwości gotowego obrazu PE32+ EFI, w tym architekturę i podsystem aplikacji. Nie jest testem wykonania programu.
+
+#### 9.22.5. Integracyjny test QEMU/OVMF
+
+Workflow `.github/workflows/uefi-stage0.yml` jest uruchamiany przy push na gałęzie i dla pull requestów. Buduje natywną aplikację UEFI, ścieżkę z kluczem testowym, niezależne jądro, testowe warianty #PF/#DF i migawki stanu stronicowania. Następnie:
+- generuje tymczasowy klucz Ed25519 wyłącznie na potrzeby CI;
+- przygotowuje podpisane testowe wydanie i obraz USB FAT;
+- uruchamia VGK w QEMU z OVMF, maszyną q35, emulowanym kontrolerem xHCI i pamięcią 1 GiB;
+- sprawdza komunikaty szeregowe potwierdzające uruchomienie jądra, protokół startowy, otrzymanie inwentarza PCI i wybrane stany jądra;
+- uruchamia odrębne testy QEMU dla odczytu stanu stronicowania, kontrolowanego #PF i #DF;
+- sprawdza odmowę uruchomienia po zmodyfikowaniu pliku jądra.
+
+W aktualnym przebiegu dla audytowanego commitu `477d3b080860a1d6c9b88ddb67d817a45fac2865` workflow `VGK Native UEFI Stage 0` uruchomił się zarówno dla zdarzenia push, jak i pull_request. W chwili kontroli:
+- kompilacja aplikacji UEFI i ścieżki z kluczem testowym zakończyła się sukcesem;
+- budowanie jądra i testowych wariantów zakończyło się sukcesem;
+- testy jednostkowe PCI i test protokołu startowego zakończyły się sukcesem;
+- uruchomienie VGK w QEMU/OVMF zakończyło się sukcesem, a wymagane komunikaty kontrolne zostały osiągnięte;
+- test odczytu stanu stronicowania zakończył się sukcesem;
+- kontrolowany test #PF był jeszcze wykonywany;
+- pozostałe kroki workflow pozostawały oczekujące.
+
+Status należy interpretować jako migawkę w chwili kontroli, a nie końcowy wynik całego przebiegu. Ostateczny status musi być sprawdzony po zakończeniu workflow.
+
+QEMU/OVMF potwierdza zachowanie konkretnego zestawu emulowanego sprzętu i konkretnego obrazu firmware. Nie potwierdza obsługi fizycznych płyt głównych, wszystkich kontrolerów PCI, rzeczywistych mostków, urządzeń hot-plug ani firmware producentów komputerów.
+
+#### 9.22.6. Zakres uruchamiania workflow
+
+W repozytorium znajdują się trzy workflow:
+- `.github/workflows/uefi-stage0.yml` — główna walidacja natywnego startu UEFI; reaguje na push na gałęzie i pull requesty;
+- `.github/workflows/apic-mapping.yml` — testy integracji APIC/MMIO uruchamiane dla wskazanych ścieżek i plików; zmiana wyłącznie raportu audytowego nie uruchamia jego testów zakresowych;
+- `.github/workflows/build.yml` — starszy przepływ budowania ISO VGK 0.1, uruchamiany przy push do main lub ręcznie. Nie jest to walidacja PR #99 i nie stanowi dowodu dla natywnej ścieżki UEFI.
+
+W konsekwencji dla zmian dokumentacyjnych w PR #99 właściwym bieżącym sygnałem CI jest workflow UEFI Stage 0. Zielony wynik tego workflow dowodzi, że skonfigurowane kroki zakończyły się powodzeniem na runnerze, ale nie jest zatwierdzeniem treści audytu ani dowodem sprzętowym.
+
+#### 9.22.7. Brakujący test kolejności usług
+
+Nie znaleziono testu integracyjnego, który uruchamiałby rzeczywistą funkcję startową z atrapami Boot Services i rejestrował pełną sekwencję:
+1. pobranie i zweryfikowanie wydania;
+2. przygotowanie jądra i danych startowych;
+3. wykonanie dokładnie jednej migawki PCI przed końcowym pobraniem mapy;
+4. wywołanie GetMemoryMap bezpośrednio przed ExitBootServices;
+5. obsługę EFI_INVALID_PARAMETER i ponowne pobranie mapy;
+6. zakaz ponownego użycia usług PCI po pierwszej próbie ExitBootServices;
+7. brak jakichkolwiek usług UEFI po udanym ExitBootServices;
+8. bezpośrednie przekazanie sterowania do jądra.
+
+Istniejące testy jednostkowe i QEMU dają częściowe, niezależne dowody. Nie należy łączyć ich w twierdzenie, że pełna kolejność usług została automatycznie zweryfikowana testem integracyjnym.
+
+#### 9.22.8. Zalecane uzupełnienia testowe
+
+Przed zmianą kodu należy zaprojektować osobny zestaw testów, bez uruchamiania sterowników i bez zapisywania do konfiguracji PCI:
+- rozszerzyć atrapy PCI o EFI_NOT_FOUND, błędy LocateHandleBuffer, HandleProtocol, Pci.Read, GetLocation i FreePool;
+- dodać testy pustego wyniku, nieprawidłowego wskaźnika, zbyt dużej liczby uchwytów, duplikatów BDF i błędów pojedynczej funkcji;
+- dodać licznik i ślad wywołań usług, aby udowodnić, że PCI jest wyliczane przed pobraniem końcowej mapy;
+- dodać atrapy GetMemoryMap/ExitBootServices dla sukcesu, EFI_INVALID_PARAMETER, innych błędów, zmiany MapKey i wyczerpania limitu prób;
+- sprawdzić, że po pierwszej próbie ExitBootServices nie są wywoływane LocateHandleBuffer, HandleProtocol ani inne niedozwolone usługi;
+- sprawdzić, że po sukcesie ExitBootServices nie jest wywoływana żadna usługa Boot Services;
+- utrzymać osobne testy QEMU/OVMF i późniejsze testy na fizycznym sprzęcie.
+
+Testy powinny być deterministyczne, z kontrolowaną kolejnością wywołań i bez zależności od konkretnego firmware. Dodanie ich wymaga osobnego zakresu implementacyjnego; niniejszy audyt nie wprowadza tych zmian.
+
+#### 9.22.9. Status i decyzja
+
+- Potwierdzono istnienie testu jednostkowego UEFI PCI i jego rzeczywisty zakres: dwa uchwyty, dekodowanie identyfikacji/BDF, limit pojemności i FreePool.
+- Potwierdzono, że test PCI nie obejmuje pełnej listy błędów usług ani topologii mostków.
+- Potwierdzono, że test ABI sprawdza przesunięcia pól Boot Services, ale nie zachowanie usług.
+- Potwierdzono, że test mapy pamięci sprawdza normalizację bufora, a nie rzeczywiste GetMemoryMap/ExitBootServices.
+- Potwierdzono, że workflow UEFI Stage 0 buduje aplikację i uruchamia ją w QEMU/OVMF, a także wykonuje kontrolowane testy jądra.
+- Dla commitu audytowego `477d3b080860a1d6c9b88ddb67d817a45fac2865` workflow push i pull_request były uruchomione; w chwili kontroli QEMU start oraz wcześniejsze testy zakończyły się sukcesem, ale cały przebieg pozostawał w toku.
+- Nie znaleziono testu integracyjnego kontrolującego pełną kolejność usług UEFI i wszystkie ścieżki ponawiania ExitBootServices.
+- Nie potwierdzono uruchomienia na fizycznym sprzęcie ani kompletności inwentarza PCI.
+- Nie zmieniono kodu, testów, ABI, wersji protokołu ani zachowania startowego.
+
+**Decyzja audytowa:** istniejące testy dają użyteczne pokrycie jednostkowe i emulacyjne, lecz nie dowodzą kompletności enumeracji PCI ani pełnej poprawności sekwencji usług UEFI. Należy zachować rozdział między testem normalizacji danych, testem ABI, testem jednostkowym enumeratora i testem uruchomienia QEMU. Przed deklaracją pełnego pokrycia startu wymagany jest osobny test integracyjny z atrapami Boot Services. Nie zmieniać kodu startowego ani nie uruchamiać ConnectController w ramach tego uzupełnienia dokumentacyjnego.
+
+**Źródła i dowody wykorzystane w sekcji 9.22:**
+- Kod VGK: `tests/test_uefi_pci.c`, `tests/test_uefi_services_abi.c`, `tests/test_uefi_memory_map.c`, `tests/check_uefi_image.py`, `Makefile`.
+- Konfiguracja CI: `.github/workflows/uefi-stage0.yml`, `.github/workflows/apic-mapping.yml`, `.github/workflows/build.yml`.
+- GitHub Actions, przebiegi dla commitu `477d3b080860a1d6c9b88ddb67d817a45fac2865`: run push 52767084707 i run pull_request 52767092809. Wyniki sprawdzono w czasie trwania workflow; status końcowy wymaga ponownego odczytu.
+- GitHub Actions — opis workflow, zadań, kroków i raportowania wyników: https://docs.github.com/en/actions/get-started/understand-github-actions oraz https://docs.github.com/en/actions/how-tos/monitor-workflows/use-workflow-run-logs.
+
 ## 10. Wnioski i kolejność prac
 
 1. Zachować obecny skaner PCI jako ograniczoną inwentaryzację tylko do odczytu.
