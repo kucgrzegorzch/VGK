@@ -802,6 +802,135 @@ Nie należy automatycznie zwiększać wersji protokołu ani zmieniać ABI w rama
 
 **Decyzja audytowa:** kontrakt startowy zachowuje poprawność strukturalną danych PCI, ale nie przenosi informacji o częściowych błędach enumeracji. Dopóki status kompletności nie zostanie jawnie dodany i przetestowany, inwentarz PCI należy traktować jako obserwację diagnostyczną, nie jako autorytatywny wykaz sprzętu. W tej sekcji nie zmieniono kodu, ABI ani testów.
 
+### 9.25. Kontrola zgodności i bezpieczeństwa danych PCI w protokole startowym
+
+#### 9.25.1. Zakres kontroli i źródła
+
+Sprawdzono aktualne wersje:
+- `include/vgk_boot_info.h` — wersjonowana struktura startowa i `vgk_boot_info_is_valid()`;
+- `include/vgk_pci.h` — układ znormalizowanego rekordu PCI;
+- `boot/uefi/bootx64.c` — producent danych PCI i walidacja przed zakończeniem usług UEFI;
+- `src/kernel_native.c` — odbiór protokołu przez jądro;
+- `tests/test_boot_info.c` — testy poprawnych i błędnych struktur;
+- `tests/test_uefi_pci.c` — testy źródłowego enumeratora PCI.
+
+Ta sekcja ocenia kontrakt oraz walidację danych. Nie zmienia kodu, ABI, wersji protokołu ani testów.
+
+#### 9.25.2. Wersja, rozmiar i układ struktury
+
+Aktualny protokół używa znacznika `VGK_BOOT_INFO_MAGIC`, wersji 5 i pola `structure_size`. Walidator wymaga dokładnie rozpoznanej wersji, ale akceptuje `structure_size >= sizeof(VGK_BOOT_INFO)`. Oznacza to:
+- nieznana wersja jest odrzucana;
+- struktura krótsza od bieżącego układu jest odrzucana;
+- większa struktura tej samej wersji jest akceptowana, a jądro odczytuje znany prefiks;
+- nie ma obecnie osobnego testu dla rozmiaru mniejszego, równego i większego od bieżącego.
+
+Akceptowanie większego rozmiaru może umożliwiać rozszerzenie z zachowaniem znanego prefiksu, ale nie jest samo w sobie mechanizmem negocjacji wersji. Przyszłe rozszerzenia muszą zachować jednoznaczne reguły wersjonowania i nie mogą zakładać, że nieznany ogon został zweryfikowany przez bieżące jądro.
+
+Nagłówek zawiera asercje rozmiaru podstawowych struktur, w tym `VGK_PCI_DEVICE == 14` oraz całkowitego rozmiaru `VGK_BOOT_INFO`. Pola zarezerwowane protokołu (`reserved0`, `reserved1`, `reserved2`, tablica `reserved` i zarezerwowane pola segmentów) są sprawdzane pod kątem wartości zerowej. Rekord PCI nie zawiera osobnego pola zarezerwowanego ani niewykorzystanego dopełnienia w swoim 14-bajtowym układzie.
+
+#### 9.25.3. Spójność flag PCI, licznika i rozmiaru wpisu
+
+Walidator sprawdza znane bity flag i odrzuca nieznane bity. Odrzuca również `PCI_TRUNCATED` bez `PCI`. Gdy flaga `PCI` jest ustawiona, wymaga:
+- `pci_device_entry_size == sizeof(VGK_PCI_DEVICE)`;
+- `pci_device_count <= VGK_BOOT_MAX_PCI_DEVICES`;
+- przy `PCI_TRUNCATED` — licznika równego maksymalnej pojemności.
+
+Gdy flaga `PCI` nie jest ustawiona, wymagane są zerowe licznik, rozmiar wpisu i wszystkie rekordy tablicy. To dobrze zabezpiecza przed niespójnym pozostawieniem danych w nieaktywnym polu.
+
+Dozwolony jest jednak stan `PCI` z licznikiem równym zero. Jest to strukturalnie spójne i może oznaczać pusty wynik, lecz sam protokół nie rozróżnia w ten sposób: rzeczywiście pustej listy, braku dostępnych uchwytów ani sytuacji, w której wszystkie uchwyty zostały pominięte po błędach. W świetle ustaleń sekcji 9.23 i 9.24 nie wolno interpretować takiego stanu jako dowodu, że magistrala nie zawiera urządzeń.
+
+#### 9.25.4. Walidacja rekordów PCI i adresów BDF
+
+Rekord `VGK_PCI_DEVICE` przechowuje magistralę, urządzenie, funkcję, rewizję, identyfikatory producenta i urządzenia, klasę, podklasę, interfejs programowania, surowy Header Type oraz segment PCI.
+
+Walidator protokołu sprawdza:
+- `device <= 31`;
+- `function <= 7`;
+- `vendor_id != 0xFFFF`;
+- brak powtórzonych adresów BDF, porównując segment, magistralę, urządzenie i funkcję.
+
+Segment i magistrala są przechowywane w typach o pełnym zakresie swoich pól; walidator nie ogranicza ich dodatkowo. Nie ma potrzeby odrzucania ich wartości wyłącznie dlatego, że są różne od zera. Identyfikator urządzenia, rewizja, pola klasy, interfejs programowania i surowy Header Type nie są w tym miejscu ograniczane do wybranych wartości. Jest to zgodne z rolą rekordu inwentaryzacyjnego: nieznana klasa lub typ nagłówka nie powinny same w sobie unieważniać tożsamości funkcji PCI.
+
+Walidator nie wywołuje bezpośrednio `vgk_pci_device_is_valid()`, lecz wykonuje część kontroli BDF i Vendor ID lokalnie. Warto utrzymywać te reguły w zgodności, aby walidator rekordu i walidator całego protokołu nie rozeszły się w przyszłości.
+
+Duplikat jest rozpoznawany w obrębie tego samego segmentu i BDF. Ten sam BDF w innym segmencie nie jest błędnie traktowany jako duplikat. Tablica jest sprawdzana pod kątem wyzerowania wszystkich bajtów poza zakresem aktywnego licznika, również gdy flaga PCI nie jest ustawiona.
+
+#### 9.25.5. Granice walidacji semantycznej
+
+Obecny walidator kontroluje strukturę, podstawowe zakresy BDF, identyfikator nieobecnej funkcji, unikalność adresów i spójność flag. Nie potwierdza natomiast:
+- że rekordy odpowiadają wszystkim urządzeniom fizycznie obecnym na magistralach;
+- że firmware zwróciło uchwyty dla całej topologii;
+- że klasa, podklasa i Header Type są zgodne z dodatkowymi zależnościami specyfikacji PCI;
+- że urządzenie o danej tożsamości jest gotowe do uruchomienia sterownika;
+- że zasoby BAR zostały wykryte lub zweryfikowane.
+
+Nie należy rozszerzać walidatora protokołu startowego o niepotwierdzone założenie, że każdy możliwy rekord musi mieć jeden z kilku znanych typów nagłówka lub klas. Walidacja strukturalna i decyzja o obsłudze danego urządzenia są odrębnymi etapami.
+
+#### 9.25.6. Bezpieczeństwo wskaźnika i kolejność odbioru w jądrze
+
+Punkt wejścia jądra otrzymuje adres `VGK_BOOT_INFO` jako argument. W `vgk_kernel_main()` po inicjalizacji portu szeregowego wykonywane jest `vgk_boot_info_is_valid(boot_info)`; dopiero po pozytywnej walidacji jądro przechodzi do dalszego użycia pól protokołu. Sama funkcja walidująca odrzuca wskaźnik NULL.
+
+Nie jest to jednak walidacja bezpieczeństwa samego adresu pamięci. Odczyt `info->magic` i kolejnych pól wymaga, aby przekazany adres był dostępny do odczytu w aktualnym środowisku wykonania. C nie zapewnia bezpiecznego sprawdzenia, czy dowolny niezerowy wskaźnik wskazuje na istniejącą, mapowaną i czytelną pamięć. Nie znaleziono tu mechanizmu bezpiecznego kopiowania struktury z wcześniej zweryfikowanego zakresu ani obsługi błędu strony podczas pierwszego odczytu.
+
+W obecnym modelu zaufania adres i dostępność struktury są częścią kontraktu między zaufanym lądownikiem a jądrem. Walidator weryfikuje zawartość po uzyskaniu dostępu, a nie autentyczność ani mapowalność samego wskaźnika. To ograniczenie powinno być jawne w dokumentacji kontraktu i uwzględnione przy projektowaniu przyszłego lądownika BIOS.
+
+#### 9.25.7. Pokrycie testami
+
+`tests/test_boot_info.c` zawiera test poprawnej struktury oraz przypadki błędne obejmujące między innymi:
+- nieprawidłowy znacznik i nieznaną wersję;
+- nieprawidłowe rozmiary i zakresy mapy pamięci, jądra oraz puli tablic stron;
+- niepoprawne segmenty jądra, flagi uprawnień, nakładanie stron i niezerowe nieużywane sloty;
+- poprawny rekord PCI;
+- numer urządzenia poza zakresem;
+- Vendor ID równy `0xFFFF`;
+- nieprawidłowy znacznik obcięcia przy liczniku mniejszym od maksimum;
+- dane w nieużywanym slocie tablicy PCI;
+- powtórzony adres funkcji PCI;
+- niezerowe pole zarezerwowane.
+
+W aktualnym teście nie znaleziono osobnych przypadków dla:
+- nieznanych bitów `flags`;
+- `PCI_TRUNCATED` bez `PCI`;
+- licznika PCI większego od maksimum;
+- błędnego `pci_device_entry_size`;
+- flagi PCI z licznikiem zero;
+- braku flagi PCI przy niezerowym liczniku lub rozmiarze wpisu;
+- duplikatu BDF z rozróżnieniem segmentów;
+- niezerowych bajtów różnych pól ogona tablicy;
+- rozmiaru struktury mniejszego, równego i większego od bieżącego układu;
+- niezerowych pól zarezerwowanych poza sprawdzonym przykładem;
+- niezerowego wskaźnika protokołu startowego, który jest nieczytelny lub nieprawidłowo wyrównany.
+
+Testy enumeratora PCI w `tests/test_uefi_pci.c` sprawdzają wytwarzanie rekordów i wybrane przypadki błędne, ale nie zastępują testów walidatora całego `VGK_BOOT_INFO`. Nie znaleziono testu, który symulowałby nieprawidłowy adres argumentu jądra; taki test wymagałby kontrolowanego środowiska wyjątków lub osobnego kontraktu wejścia.
+
+#### 9.25.8. Zalecenia dla osobnej zmiany implementacyjnej
+
+Przed uznaniem walidacji za kompletną należy:
+1. Dodać testy wszystkich kombinacji flag PCI, licznika i rozmiaru wpisu, w tym stanów nieaktywnych i licznika zero.
+2. Dodać testy nieznanych bitów flag, przekroczenia licznika, duplikatów z różnymi segmentami i niezerowych bajtów ogona.
+3. Dodać testy granic `structure_size` oraz udokumentować, czy większy rozmiar tej samej wersji jest celowo akceptowany.
+4. Utrzymać wspólną semantykę walidacji BDF pomiędzy `vgk_pci_device_is_valid()` a `vgk_boot_info_is_valid()`.
+5. Utrzymać rozdział walidacji strukturalnej od obsługi klas i typów nagłówka PCI.
+6. W przyszłym kontrakcie kompletności inwentarza przekazywać jawny stan błędów/pominięć enumeracji; nie wywodzić kompletności z samego `PCI` ani licznika.
+7. Dla punktu wejścia jądra opisać wymaganie, że adres struktury musi być dostępny przed pierwszym odczytem; ewentualne silniejsze zabezpieczenie wymaga osobnego, niskopoziomowego mechanizmu.
+
+Nie zaleca się wprowadzania zmian ABI ani automatycznego odrzucania nieznanych klas/typów PCI w ramach samego audytu.
+
+#### 9.25.9. Status i decyzja audytowa
+
+- Potwierdzono kontrolę znanych flag i odrzucanie nieznanych bitów.
+- Potwierdzono spójność flagi obcięcia z flagą PCI i maksymalnym licznikiem.
+- Potwierdzono kontrolę rozmiaru wpisu, licznika, BDF, Vendor ID, duplikatów BDF w obrębie segmentu oraz zerowania nieużywanej części tablicy.
+- Potwierdzono sprawdzanie pól zarezerwowanych struktury i segmentów jądra.
+- Potwierdzono, że większy `structure_size` tej samej wersji jest akceptowany, a krótszy odrzucany.
+- Potwierdzono, że stan PCI z licznikiem zero jest dozwolony i nie dowodzi braku urządzeń.
+- Potwierdzono, że walidator nie może samodzielnie dowieść kompletności inwentarza ani gotowości urządzeń do obsługi.
+- Potwierdzono, że jądro sprawdza NULL i zawartość protokołu przed dalszym użyciem, ale nie może bezpiecznie zweryfikować czytelności dowolnego niezerowego wskaźnika zwykłym sprawdzeniem w C.
+- Nie znaleziono testów wszystkich kombinacji flag, rozmiaru struktury, granicznych liczników i błędnych adresów wejściowych.
+- Nie zmieniono kodu, ABI, testów, wersji protokołu ani zachowania startowego.
+
+**Decyzja audytowa:** bieżący walidator zapewnia istotną kontrolę strukturalną i spójności danych PCI, ale nie stanowi dowodu kompletności inwentarza ani bezpieczeństwa dowolnego adresu przekazanego do jądra. Stan PCI z licznikiem zero pozostaje niejednoznaczny. Przed wykorzystaniem inwentarza do decyzji o uruchamianiu sterowników wymagane są jawne metadane kompletności, rozszerzone testy negatywne oraz osobny przegląd kontraktu zaufania dla adresu struktury startowej.
+
 ## 10. Wnioski i kolejność prac
 
 1. Zachować obecny skaner PCI jako ograniczoną inwentaryzację tylko do odczytu.
