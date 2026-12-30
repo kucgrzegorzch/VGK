@@ -350,6 +350,104 @@ Testy QEMU/OVMF potwierdzą wyłącznie zachowanie konkretnego obrazu firmware. 
 - UEFI Specification 2.10, rozdział 14.3.5–14.3.7 — model sterownika magistrali PCI i warunek wykonania enumeracji: https://uefi.org/specs/UEFI/2.10/14_Protocols_PCI_Bus_Support.html
 - UEFI Specification 2.10, rozdział 7.3 — usługi Boot Services, w tym ConnectController() i LocateHandleBuffer(): https://uefi.org/specs/UEFI/2.10/07_Services_Boot_Services.html
 
+### 9.21. Rzeczywista kolejność uruchamiania UEFI w VGK
+
+#### 9.21.1. Zakres i metoda
+
+Przeanalizowano rzeczywisty punkt wejścia lądownika UEFI oraz ścieżkę wywołań w gałęzi audytu:
+- `boot/uefi/bootx64.c` — `efi_main()` i `start_verified_kernel()`;
+- `boot/uefi/uefi_pci.c` — `vgk_uefi_pci_enumerate()`;
+- `boot/uefi/uefi_services.h` — deklaracja prefiksu Boot Services;
+- `boot/uefi/uefi_kernel_entry.S` — końcowe przekazanie sterowania do jądra;
+- `src/kernel_native.c` — wejście i diagnostyka jądra po przekazaniu sterowania.
+
+Analiza dotyczy kodu lądownika UEFI w audytowanej gałęzi, a nie zachowania nieznanego firmware ani wszystkich możliwych konfiguracji kompilacji.
+
+#### 9.21.2. Potwierdzony przebieg od wejścia UEFI
+
+Rzeczywista ścieżka startowa w `boot/uefi/bootx64.c` jest następująca:
+
+1. Firmware wywołuje `efi_main(image_handle, system_table)`.
+2. `efi_main()` sprawdza podstawowe wskaźniki System Table i konsoli, wypisuje komunikat startowy oraz otwiera wolumin rozruchowy przez `open_boot_volume()`.
+3. Przy kompilacji z zaufanym kluczem publicznym lądownik ładuje i weryfikuje manifest wydania przez `vgk_uefi_load_and_verify_release()`.
+4. Po poprawnej weryfikacji `efi_main()` wywołuje `start_verified_kernel()`. Gdy zaufany klucz nie jest dostępny w kompilacji, ścieżka kończy się odmową startu; jądro nie jest uruchamiane.
+5. `start_verified_kernel()` odnajduje wpis jądra w manifeście, alokuje bufor, odczytuje plik, sprawdza SHA-256, przygotowuje plan ELF i ładuje segmenty jądra.
+6. Lądownik rezerwuje i zeruje pulę tablic stron. Następnie zamyka katalog główny woluminu, zanim rozpocznie końcowe przygotowanie danych startowych i pobieranie mapy pamięci.
+7. Ustawia `VGK_BOOT_INFO`, kopiuje informacje o segmentach jądra, przechwytuje obsługiwany framebuffer GOP i adres RSDP ACPI.
+8. Wywołuje `vgk_uefi_pci_enumerate()`, przekazując prefiks Boot Services, bufor rekordów PCI i limit pojemności.
+9. Dopiero po zakończeniu próby inwentaryzacji PCI rozpoczyna pętlę pobierania mapy pamięci przez `GetMemoryMap()`, normalizacji mapy, walidacji `VGK_BOOT_INFO` i obliczania wymaganej pojemności puli tablic stron.
+10. Po uzyskaniu spójnego stanu wywołuje `ExitBootServices(image_handle, map_key)`.
+11. Po sukcesie `ExitBootServices()` natychmiast wywołuje `vgk_uefi_enter_kernel()`. Kod asemblerowy wyłącza przerwania, czyści kierunek łańcuchowy, przekazuje wskaźnik `VGK_BOOT_INFO` w rejestrze RDI i wykonuje skok do wejścia jądra. Kontrakt jawnie zabrania korzystania z usług UEFI po tym przekazaniu.
+
+Wynika z tego, że w aktualnym kodzie inwentaryzacja PCI jest wykonywana przed pierwszym pobraniem końcowej mapy pamięci i przed pierwszą próbą `ExitBootServices()`. Nie jest wykonywana po zakończeniu usług rozruchowych.
+
+#### 9.21.3. Zachowanie po nieudanym ExitBootServices
+
+Kod rozpoznaje `EFI_INVALID_PARAMETER` jako możliwość nieaktualnego klucza mapy pamięci. W takim przypadku oznacza, że rozpoczęto już próbę wyjścia z Boot Services, zwiększa licznik prób i wraca do początku pętli, aby ponownie wywołać `GetMemoryMap()`.
+
+Po pierwszej próbie `ExitBootServices()`:
+- kod nie uruchamia ponownie enumeratora PCI;
+- nie wykonuje ponownego `LocateHandleBuffer()` ani `HandleProtocol()`;
+- nie alokuje ani nie zwalnia puli stron w celu powiększenia jej; jeśli preflight wymagałby powiększenia po rozpoczęciu wyjścia, ścieżka zatrzymuje system;
+- nie zamyka ponownie protokołów, nie wypisuje komunikatów przez firmware i nie wraca do zwykłej obsługi błędów;
+- ponawia pobranie mapy pamięci i próbę `ExitBootServices()`, z ograniczeniem liczby prób;
+- przy innym statusie błędu albo wyczerpaniu limitu zatrzymuje procesor w pętli `cli; hlt`.
+
+To zachowanie odpowiada istotnemu ograniczeniu UEFI: po pierwszej nieudanej próbie firmware może być częściowo wyłączone, dlatego lądownik powinien ograniczyć dalsze użycie Boot Services do ponownego pobrania mapy pamięci i ponowienia wyjścia. Specyfikacja wskazuje także, że klucz mapy musi odpowiadać aktualnej mapie, a `GetMemoryMap()` powinno następować bezpośrednio przed `ExitBootServices()`.
+
+#### 9.21.4. Czy istnieje druga ścieżka uruchomienia sterownika PCI
+
+W analizowanym kodzie UEFI:
+- `efi_main()` jest punktem wejścia lądownika;
+- `start_verified_kernel()` jest ścieżką przygotowania i uruchomienia jądra;
+- jedynym wywołaniem enumeratora jest wywołanie w `start_verified_kernel()` opisane powyżej;
+- `uefi_pci.c` pobiera istniejące uchwyty PCI I/O i nie uruchamia sterowników;
+- `uefi_services.h` nie udostępnia typowanego pola `ConnectController`; odpowiadający mu obszar tabeli zachowuje pozycje ABI jako nieprzezroczyste wskaźniki;
+- nie znaleziono w analizowanej ścieżce lądownika wywołania `ConnectController()`, `DisconnectController()`, instalacji Driver Binding ani jawnego łączenia sterownika magistrali PCI.
+
+Zakres tego stwierdzenia jest celowo ograniczony do sprawdzonego kodu lądownika UEFI w gałęzi audytu. Nie oznacza ono, że firmware nie uruchomiło wcześniej własnego sterownika PCI ani że nie istnieją inne sterowniki w samym firmware. VGK nie ma obecnie mechanizmu, który potwierdzałby ich pełne uruchomienie dla wszystkich kontrolerów hosta.
+
+#### 9.21.5. Znaczenie wyniku enumeracji PCI dla startu
+
+Wynik `vgk_uefi_pci_enumerate()` ma charakter diagnostyczny:
+- status sukcesu lub częściowego wyniku z limitem pojemności zapisuje liczbę rekordów i rozmiar wpisu do `VGK_BOOT_INFO`;
+- częściowy wynik z powodu limitu ustawia flagę `VGK_BOOT_FLAG_PCI_TRUNCATED`;
+- błąd enumeracji nie blokuje uruchomienia jądra;
+- komentarz w kodzie wprost określa inwentarz PCI jako diagnostyczny;
+- po przekazaniu sterowania jądro jedynie raportuje, czy otrzymało inwentarz i czy był on ograniczony. W sprawdzonym `src/kernel_native.c` nie uruchamia to sterowników PCI ani nie aktywuje dostępu do BAR/MMIO.
+
+Ważne rozróżnienie: kolejność wywołań w VGK jest potwierdzona kodem, ale kompletność wejściowej migawki uchwytów nadal zależy od stanu bazy uchwytów UEFI w chwili wywołania. Sam fakt, że enumerator działa przed `ExitBootServices()`, nie dowodzi, że firmware wcześniej połączyło sterownik magistrali ze wszystkimi kontrolerami. Wniosek z sekcji 9.20 pozostaje aktualny.
+
+#### 9.21.6. Pokrycie testami i ograniczenia dowodowe
+
+W drzewie testów istnieje `tests/test_uefi_pci.c`, który sprawdza logikę enumeratora PCI i atrapę usług. Nie znaleziono odrębnego testu integracyjnego, który uruchamiałby rzeczywisty `efi_main()` i dowodził całej kolejności: weryfikacja wydania → załadowanie ELF → inwentaryzacja PCI → `GetMemoryMap()` → `ExitBootServices()` → skok do jądra.
+
+Wyniki analizy statycznej potwierdzają kolejność w kodzie, lecz nie potwierdzają:
+- rzeczywistego zachowania firmware konkretnego komputera;
+- kompletności enumeracji PCI w firmware;
+- poprawnego przejścia `ExitBootServices()` na fizycznym sprzęcie;
+- poprawności całego startu na fizycznej platformie.
+
+Przyszłe testy powinny obejmować atrapę usług Boot Services rejestrującą kolejność wywołań, sukces i `EFI_INVALID_PARAMETER` z ponownym pobraniem mapy, inne statusy błędów, potwierdzenie braku wywołań PCI po pierwszej próbie wyjścia oraz potwierdzenie, że po sukcesie `ExitBootServices()` nie jest wywoływana żadna usługa UEFI. Testy QEMU/OVMF będą dowodem wyłącznie dla konkretnej wersji firmware testowego.
+
+#### 9.21.7. Status i decyzja
+
+- Potwierdzono, że `efi_main()` prowadzi do `start_verified_kernel()` po poprawnej weryfikacji wydania.
+- Potwierdzono, że `vgk_uefi_pci_enumerate()` jest wywoływany po przygotowaniu danych startowych i przed pierwszym `GetMemoryMap()` oraz przed pierwszą próbą `ExitBootServices()`.
+- Potwierdzono, że inwentaryzacja PCI jest diagnostyczna i jej błąd nie blokuje startu jądra.
+- Potwierdzono, że po `EFI_INVALID_PARAMETER` z `ExitBootServices()` lądownik ponownie pobiera mapę pamięci, nie powtarzając enumeracji PCI ani zwykłych operacji firmware.
+- Potwierdzono, że po sukcesie `ExitBootServices()` następuje bezpośrednie przekazanie sterowania do kodu wejścia jądra; kontrakt wejścia zabrania używania usług UEFI po tym punkcie.
+- Nie znaleziono w analizowanej ścieżce lądownika jawnego wywołania `ConnectController()` ani alternatywnej ścieżki uruchamiania sterownika magistrali PCI.
+- Nie znaleziono testu integracyjnego potwierdzającego całą kolejność startową; istnieją testy jednostkowe enumeratora PCI.
+- Nie potwierdzono kompletności enumeracji firmware ani startu na fizycznym sprzęcie.
+- Nie zmieniono kodu, ABI, testów, wersji protokołu startowego ani zachowania uruchamiania.
+
+**Decyzja audytowa:** kolejność w kodzie VGK jest jednoznaczna: migawka uchwytów PCI jest pobierana przed końcową mapą pamięci i przed `ExitBootServices()`, a po sukcesie usług rozruchowych sterowanie jest przekazywane bezpośrednio do jądra. Nie istnieje w sprawdzonej ścieżce lądownika jawne uruchamianie sterownika magistrali PCI. Wynik PCI pozostaje diagnostyczną migawką firmware, nie dowodem kompletnej topologii. Nie zmienia się tego zachowania bez osobnego projektu i zatwierdzenia.
+
+**Źródła wykorzystane w sekcji 9.21:**
+- Kod VGK: `boot/uefi/bootx64.c`, `boot/uefi/uefi_pci.c`, `boot/uefi/uefi_services.h`, `boot/uefi/uefi_kernel_entry.S`, `src/kernel_native.c` (gałąź audytu).
+- UEFI Specification 2.10, rozdział 7.4.6 — `GetMemoryMap()` i `ExitBootServices()`, wymóg aktualnego MapKey, ponowienie po `EFI_INVALID_PARAMETER` i ograniczenie użycia usług po pierwszej próbie: https://uefi.org/specs/UEFI/2.10/07_Services_Boot_Services.html
+
 ## 10. Wnioski i kolejność prac
 
 1. Zachować obecny skaner PCI jako ograniczoną inwentaryzację tylko do odczytu.
