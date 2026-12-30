@@ -1091,6 +1091,56 @@ To są jednak wyłącznie tablice przygotowane w pamięci. Kod jawnie stwierdza,
 
 **Decyzja audytowa:** własny budowniczy czteropoziomowych tablic stron i diagnostyczny odczyt stanu CPU istnieją, ale VGK nie aktywuje tych tablic. Nie należy przechodzić do użycia własnego CR3, dopóki nie zostanie ustalony pełny kontrakt mapowania na granicy przejścia, rozstrzygnięty wymagany stan CR0.WP oraz przygotowany test integracyjny przełączenia i działania po nim. Nie zmieniono kodu, ABI, testów ani zachowania startowego.
 
+## 9.28 Kontrola typów pamięci, atrybutów cache i zgodności aliasów fizycznych
+
+**Zakres kontroli:** `src/paging.c`, `src/paging_ranges.c`, `src/paging_requirements.c`, `src/paging_preflight.c`, `src/cpu_features.c`, `src/apic_mapping.c`, `src/kernel_native.c`, `include/vgk_boot_info.h`, `tests/test_paging.c`, `tests/test_paging_ranges.c`, `tests/test_paging_preflight.c` oraz odpowiednie testy funkcji CPU i APIC. Kontrola dotyczy przygotowywanych, nieaktywnych tablic stron. Nie zmieniono kodu, ABI ani testów.
+
+### 1. Kodowanie atrybutów stron
+
+- Budowniczy czteropoziomowy koduje w liściu PTE bity P, RW, NX, PCD i PWT. Nie ustawia bitu PAT dla stron 4 KiB, nie tworzy dużych stron i odrzuca napotkane wpisy pośrednie z bitem PS.
+- Wpisy pośrednie są tworzone jako Present+Writable, bez U/S, a więc w trybie supervisor. Liście nie ustawiają U/S ani globalnego G. W tym zakresie nie ma mapowań użytkownika ani globalnych wpisów TLB.
+- Zestaw uprawnień jest ograniczony do WRITE, EXEC, CACHE_DISABLE i WRITE_THROUGH. Próba jednoczesnego WRITE+EXEC jest odrzucana.
+- Funkcja `physical_alias_permissions_compatible()` przegląda istniejące drzewo i odrzuca ponowne mapowanie tej samej strony fizycznej z różnymi bitami WRITE, NX, PCD lub PWT. Kontrola obejmuje różne gałęzie PML4. Chroni to m.in. przed aliasem tej samej strony urządzenia z innym kodowaniem cache oraz przed aliasami o sprzecznych prawach zapisu/wykonania.
+- W przypadku konfliktu funkcja odrzuca nowe mapowanie przed alokacją kolejnych tablic i nie tworzy nowego liścia. Jeśli błąd pojawi się później podczas mapowania zakresu, wcześniejsze strony mogą pozostać wpisane; komentarz API wymaga wtedy odrzucenia całego zestawu nieaktywnych tablic, a nie jego ponownego użycia.
+
+### 2. PAT i mapowanie UC
+
+- `vgk_cpu_decode_pat_features()` rozpoznaje CPUID.PAT i odczytuje IA32_PAT tylko wtedy, gdy procesor zgłasza obsługę PAT.
+- Dla procesora bez PAT kodowanie PCD=1/PWT=1 jest traktowane jako legacy UC. Dla procesora z PAT kodowanie to wybiera wpis PAT nr 3; VGK uznaje je za UC wyłącznie wtedy, gdy bajt tego wpisu ma typ pamięci 0 (UC).
+- VGK nie zapisuje IA32_PAT i nie zmienia konfiguracji PAT. Jest to odczyt bieżącej konfiguracji firmware/procesora, nie ustanawianie własnej polityki PAT.
+- Framebuffer GOP otrzymuje mapowanie RW+NX+PCD+PWT tylko po potwierdzeniu, że wybrane kodowanie ma efektywny typ UC. Gdy nie można tego potwierdzić, framebuffer jest pomijany w nieaktywnych tablicach zamiast otrzymać niezweryfikowane atrybuty cache.
+- Okna APIC są planowane jako MMIO i mapowane przez `vgk_paging_map_mmio_uc()`, które również ustawia RW, NX, PCD i PWT. Ścieżka APIC wymaga potwierdzonego kodowania UC.
+- Nie znaleziono osobnego ustawiania MTRR ani PAT przez VGK. Rzeczywisty efektywny typ pamięci na sprzęcie zależy również od interakcji mechanizmów typowania pamięci procesora i chipsetu; sam zapis bitów PTE nie jest dowodem pomiarowym zachowania konkretnej platformy.
+
+### 3. Zgodność zakresów i typów pamięci
+
+- Wspólny builder zakresów przygotowuje mapowania tożsamościowe dla segmentów jądra, `VGK_BOOT_INFO`, mapy pamięci, puli tablic stron, RSDP ACPI oraz — jeśli potwierdzono UC — framebufferu.
+- Okna APIC są dodawane osobno po walidacji planu MADT, granic fizycznych CPU i mapy pamięci. Walidator APIC wymaga, aby wskazane okna znajdowały się w obszarze oznaczonym w znormalizowanej mapie jako MMIO lub RESERVED.
+- Znormalizowany wpis mapy pamięci VGK ma pole `attributes`, lecz aktualny builder stron nie używa go do wyznaczania PCD/PWT dla zwykłych zakresów. Typy i atrybuty pamięci UEFI nie są więc w tym etapie pełną, automatyczną polityką cache dla wszystkich mapowanych obiektów.
+- Framebuffer GOP jest traktowany jako pamięć urządzenia i dostaje UC po kontroli PAT, ale w sprawdzanej ścieżce przygotowania mapowania nie znaleziono analogicznego do APIC sprawdzenia, czy cały zakres framebufferu pokrywa się z odpowiednimi typami wpisów znormalizowanej mapy pamięci. Źródłem adresu jest GOP, a rozmiar jest sprawdzany względem wymiarów, stride i rozmiaru przekazanego w protokole; nie jest to niezależny dowód klasyfikacji całego zakresu przez mapę pamięci.
+- Zakresy obiektów są zaokrąglane do stron 4 KiB. Dwa obiekty leżące w tej samej stronie mogą zatem współdzielić liść PTE. Jeżeli ich wymagane prawa lub typ cache są różne, kontrola aliasów/istniejącego wpisu może odrzucić budowanie. To bezpieczne zachowanie, ale nie jest równoważne pełnej analizie semantycznych granic obiektów i ich właścicieli.
+- Kalkulator wymagań liczy wspólne prefiksy tablic stron i pojemność puli, ale sam nie zatwierdza semantycznej zgodności typów pamięci ani wszystkich nakładających się zakresów. Ostateczny builder jest dodatkową linią kontroli.
+
+### 4. Pokrycie testami
+
+- `tests/test_paging.c` sprawdza NX, W^X, atrybuty PCD/PWT, mapowanie UC dla MMIO, odrzucanie aliasu WB strony UC, konflikt praw aliasu w różnych gałęziach PML4, błędne wpisy pośrednie, zakresy kanoniczne i wyczerpanie puli.
+- `tests/test_paging_ranges.c` sprawdza budowę listy zakresów, zaokrąglenia do stron, uwzględnianie framebufferu tylko przy potwierdzonym UC, granice rozmiaru i pojemność. Nie dowodzi zgodności każdego zakresu z rzeczywistymi typami pamięci firmware.
+- `tests/test_paging_preflight.c` sprawdza kalkulację pojemności, w tym dodatkowe okna APIC i odrzucanie błędnych zakresów. Nie wykonuje mapowania sprzętowego.
+- Testy dekodera PAT/CPU sprawdzają syntetyczne konfiguracje PAT, w tym brak PAT i PAT z wpisem UC/non-UC. Nie potwierdzają zachowania MTRR/PAT na fizycznych platformach.
+- Nie znaleziono testu integracyjnego, który na rzeczywistym sprzęcie porównuje znormalizowaną mapę UEFI, PAT/MTRR i faktyczne zachowanie dostępu do RAM, framebufferu i MMIO.
+
+### 5. Wnioski i zalecenia
+
+1. Budowniczy ma istotne zabezpieczenia: W^X, NX, supervisor-only, kontrolę aliasów fizycznych i jawne kodowanie UC dla MMIO.
+2. Dla PAT VGK odczytuje istniejącą konfigurację i nie modyfikuje jej. Framebuffer oraz APIC są pomijane, gdy kodowanie UC nie jest potwierdzone.
+3. Kontrola aliasów obejmuje różnice WRITE/NX/PCD/PWT, ale nie stanowi kompletnego modelu wszystkich atrybutów pamięci architektury x86 (w tym interakcji MTRR/PAT i typów firmware).
+4. Wartość `VGK_MEMORY_MAP_ENTRY.attributes` nie jest obecnie podstawą ogólnej polityki cache dla wszystkich mapowań. Przed aktywacją tablic trzeba określić, które typy/atrybuty firmware są wiążące i jak są mapowane na typy pamięci CPU.
+5. Należy dodać walidację, że cały zakres framebufferu GOP mieści się w akceptowanym zakresie pamięci urządzenia/firmware, analogicznie do kontroli okien APIC, albo jawnie udokumentować i przetestować inny zatwierdzony kontrakt.
+6. Należy przygotować testy konfliktów na wspólnej stronie 4 KiB, kolizji zakresów obiektów, zmiennych wpisów PAT, oraz test integracyjny przyszłej aktywacji tablic na kontrolowanym środowisku.
+7. Brak opisanych testów sprzętowych nie oznacza wykazanego błędu działania. Oznacza, że zgodność cache i zakresów nie została potwierdzona na wszystkich docelowych platformach.
+
+**Decyzja audytowa:** aktualne kontrole PTE i aliasów są użyteczne i konserwatywne, lecz nie zapewniają kompletnej polityki typów pamięci dla wszystkich obiektów. Przed aktywacją własnych tablic VGK powinien powiązać zakresy z mapą firmware i zatwierdzoną polityką PAT/MTRR, szczególnie dla framebufferu oraz MMIO. Nie zmieniono kodu, ABI, testów ani zachowania startowego.
+
 ## 10. Wnioski i kolejność prac
 
 1. Zachować obecny skaner PCI jako ograniczoną inwentaryzację tylko do odczytu.
