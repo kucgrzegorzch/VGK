@@ -78,4 +78,8 @@ Wymagania dotyczące bezpieczeństwa, instalatora, aplikacji, kopii zapasowych, 
 - [Plan grafiki, sterowników i multimediów](docs/PLAN_GRAFIKI_I_MULTIMEDIOW.md)
 - [Plan wykrywania urządzeń PCI/PCIe](docs/PLAN_WYKRYWANIA_PCI.md)
 
+## Audyty techniczne
+
+- [Audyt techniczny UEFI, pamięci, stronicowania i PCI — 29 grudnia 2026](docs/audits/AUDYT_TECHNICZNY_UEFI_PAMIEC_PCI_2026-12-29.md) — ustalenia powiązane z dokładnym SHA kodu, ograniczenia, luki pokrycia testami i kolejność dalszych prac.
+
 VGK pozostaje projektem w fazie rozwoju. Kolejne etapy będą oznaczane osobno jako zaprojektowane, zaimplementowane, sprawdzone statycznie, sprawdzone w emulatorze i sprawdzone na sprzęcie.
