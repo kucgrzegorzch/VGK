@@ -16,6 +16,8 @@ Historia wcześniejszych rozmów zawiera zapisy, w których:
 
 Jednocześnie w historii znajduje się zastrzeżenie, że jedna kompletna wersja dokumentu mogła nigdy nie zostać w całości uzgodniona ani złożona w jeden plik. Dlatego powyższych zakresów nie wolno traktować jako dowodu, że posiadamy kompletny i wierny tekst wszystkich punktów.
 
+W dotychczas odzyskanych zapisach rozmów udało się potwierdzić dokładne brzmienie punktu 18 (obowiązkowy wewnętrzny test IOS przy pierwszym uruchomieniu VGK; dwa pytania kontrolne pozostają ukryte, użytkownik widzi wyłącznie komunikat „Test sztucznej inteligencji”, a pulpit jest udostępniany dopiero po pozytywnym wyniku; testu nie można pominąć) oraz ogólną regułę: „Nie przyspieszamy kosztem bezpieczeństwa. Każda zmiana musi mieć uzasadnienie, testy i ocenę ryzyka.” Nie udało się odzyskać dokładnego tekstu punktów 1–17 ani 19–59 ani potwierdzić ich kolejności i statusu. Ta luka musi pozostać jawna; nie wolno jej wypełniać domysłami.
+
 **Pełny, wierny tekst rozbudowanej listy nie został dotąd odnaleziony w repozytorium.** Nie wolno odtwarzać go z samych skrótów pamięci, dopowiadać brakujących punktów ani zastępować go dokumentem wymagań użytkowych. Do czasu odzyskania pełnej treści dokument nadrzędny ma status: *wymaga odtworzenia i weryfikacji przed uznaniem pliku kanonicznego za kompletny*.
 
 Po odzyskaniu pełnego tekstu należy umieścić go pod docelową ścieżką kanoniczną, zachowując historię i sprawdzając zgodność z dotychczasową propozycją. Wszelkie kopie lub skróty muszą wskazywać tę samą wersję i nie mogą być niezależnymi, rozbieżnymi źródłami prawdy.
