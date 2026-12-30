@@ -232,6 +232,7 @@ int main(void)
         ++failures;
     }
 
+    info = valid_info();
     info.flags = VGK_BOOT_FLAG_PCI_INCOMPLETE;
     if (!vgk_boot_info_is_valid(&info)) {
         puts("FAIL: odrzucono status niekompletnej enumeracji bez publikowania listy");
