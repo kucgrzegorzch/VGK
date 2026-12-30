@@ -589,6 +589,138 @@ Testy powinny być deterministyczne, z kontrolowaną kolejnością wywołań i b
 - GitHub Actions, przebiegi dla commitu `477d3b080860a1d6c9b88ddb67d817a45fac2865`: run push 52767084707 i run pull_request 52767092809. Wyniki sprawdzono w czasie trwania workflow; status końcowy wymaga ponownego odczytu.
 - GitHub Actions — opis workflow, zadań, kroków i raportowania wyników: https://docs.github.com/en/actions/get-started/understand-github-actions oraz https://docs.github.com/en/actions/how-tos/monitor-workflows/use-workflow-run-logs.
 
+### 9.23. Analiza błędów i odporności enumeratora PCI
+
+#### 9.23.1. Zakres i źródła
+
+Przeanalizowano rzeczywisty kod:
+- `boot/uefi/uefi_pci.c` — `vgk_uefi_pci_read_identity()` i `vgk_uefi_pci_enumerate()`;
+- `boot/uefi/uefi_pci.h` — deklaracje interfejsu i prefiks ABI PCI I/O;
+- `boot/uefi/uefi_services.h` — typowane wskaźniki usług Boot Services;
+- `include/vgk_pci.h` — rekord urządzenia i deklaracja walidatora;
+- `tests/test_uefi_pci.c` — atrapy usług i aktualne przypadki testowe;
+- `boot/uefi/bootx64.c` — miejsce wywołania enumeratora i przekazania danych startowych.
+
+Analiza dotyczy kodu obecnego w gałęzi audytowej. Nie wprowadza zmian implementacyjnych.
+
+#### 9.23.2. Walidacja argumentów i odczyt tożsamości
+
+`vgk_uefi_pci_read_identity()` odrzuca:
+- pusty wskaźnik protokołu lub rekordu wyjściowego;
+- brak wskaźnika metody `Pci.Read` albo `GetLocation`;
+- status błędu zwrócony przez `Pci.Read`;
+- status błędu zwrócony przez `GetLocation`;
+- segment większy niż 16 bitów, magistralę większą niż 8 bitów, urządzenie poza zakresem 0–31 lub funkcję poza zakresem 0–7;
+- rekord odrzucony przez `vgk_pci_device_is_valid()`.
+
+Rekord lokalny jest zerowany i kopiowany do `out` dopiero po przejściu walidacji. Błąd odczytu pojedynczej tożsamości nie publikuje więc częściowo wypełnionego rekordu przez tę funkcję.
+
+Odczyt konfiguracji pobiera 16 DWORD-ów od offsetu 0, czyli pierwsze 64 bajty przestrzeni konfiguracji. W analizowanej ścieżce nie wykonuje zapisów do konfiguracji PCI ani odczytów BAR. Kod rozpoznaje status błędu przez bit EFI_ERROR w statusie UEFI; nie rozróżnia przyczyn błędu na poziomie wyniku funkcji.
+
+Walidator rekordu jest wywoływany, lecz jego implementacja nie została w tej sekcji ponownie przypisana do niezweryfikowanego pliku źródłowego. Zgodnie z deklaracją nagłówka ma odrzucać niemożliwe wartości BDF i identyfikator nieobecnej funkcji PCI (Vendor ID 0xFFFF). Nie należy z samej deklaracji wywodzić dodatkowych kontroli Device ID, klasy ani Header Type.
+
+#### 9.23.3. Błędy LocateHandleBuffer i spójność wyniku
+
+Enumerator przed wywołaniem sprawdza:
+- niepusty wskaźnik `count`;
+- niepusty wskaźnik tabeli usług oraz wymagane metody `LocateHandleBuffer`, `HandleProtocol` i `FreePool`;
+- obecność `out`, jeżeli pojemność `cap` jest większa od zera.
+
+Następnie zeruje `*count` i wywołuje `LocateHandleBuffer(ByProtocol, PCI I/O)`.
+
+Potwierdzone zachowanie:
+- status EFI_ERROR powoduje natychmiastowy zwrot -1;
+- sukces z liczbą uchwytów większą od zera i pustym wskaźnikiem tablicy powoduje zwrot -1;
+- sukces z liczbą uchwytów równą zero i pustym wskaźnikiem tablicy jest traktowany jako pusty wynik;
+- niepusta tablica uchwytów jest zwalniana przez `FreePool` po zakończeniu pętli.
+
+Luka: przy błędnym statusie `LocateHandleBuffer` funkcja wraca bez sprawdzenia, czy firmware pozostawiło niepusty wskaźnik wyjściowy. Nie można automatycznie uznać takiego wskaźnika za prawidłowo przydzielony bufor ani zwalniać go na ślepo — własność i ważność wyniku po błędzie wymagają kontraktu usługi. Należy jednak odnotować ten przypadek jako niejednoznaczny stan wyjściowy firmware, a nie jako potwierdzony brak uchwytów.
+
+Kod nie sprawdza osobno przypadku sukcesu z zerową liczbą uchwytów i nie-NULL tablicą; jeśli wskaźnik jest nie-NULL, zostanie przekazany do `FreePool`. Nie sprawdza również, czy same uchwyty w tablicy są nie-NULL przed przekazaniem ich do `HandleProtocol`.
+
+#### 9.23.4. Błędy pojedynczych uchwytów i ciche pominięcia
+
+W pętli enumeracji:
+1. `HandleProtocol` jest wywoływane dla każdego uchwytu;
+2. status EFI_ERROR, pusty wskaźnik protokołu albo błąd `vgk_uefi_pci_read_identity()` powodują `continue`;
+3. poprawna tożsamość jest dopisywana do tablicy wynikowej.
+
+Oznacza to, że błędy `HandleProtocol`, `Pci.Read`, `GetLocation`, zakresów BDF i walidacji rekordu są traktowane jednakowo: uchwyt zostaje pominięty. Nie zwiększa się licznik błędów, nie zachowuje przyczyny i nie ustawia flagi niekompletności.
+
+Jeśli jeden uchwyt jest wadliwy, a następny poprawny, enumerator może zakończyć się kodem 0 i zwrócić tylko poprawny rekord. Zwrócony sukces oznacza zatem obecnie „zebrano rekordy, które udało się odczytać”, a nie „każdy uchwyt został poprawnie zbadany”. To najważniejsza potwierdzona luka wiarygodności wyniku.
+
+Brak uchwytu lub pominięcie uchwytu nie dowodzi braku fizycznej funkcji PCI. Lista pochodzi z protokołów udostępnionych przez firmware, a nie z niezależnego skanowania wszystkich możliwych adresów magistrali.
+
+#### 9.23.5. Pojemność tablicy i wyniki częściowe
+
+Przed zapisaniem kolejnego poprawnego rekordu kod sprawdza `found == cap`. Jeśli tablica jest pełna:
+- ustawia wynik -2;
+- przerywa pętlę;
+- zwalnia tablicę uchwytów;
+- zwraca liczbę rekordów już zapisanych.
+
+Przy `cap == 0` i co najmniej jednym poprawnym uchwycie wynik wynosi -2, a licznik pozostaje zerowy. Przy tablicy o zbyt małej pojemności wynik -2 zawiera częściową liczbę rekordów. To zachowanie jest odróżnialne od błędu usługi, ale deklaracja w nagłówku nie dokumentuje symbolicznych kodów ani semantyki częściowego wyniku.
+
+Nie jest to bezwarunkowo dowód, że dalsze uchwyty reprezentują kolejne poprawne urządzenia — pętla kończy się po znalezieniu pierwszego poprawnego rekordu, którego nie można już zapisać. W raporcie i przyszłym interfejsie stan ten powinien być nazywany obcięciem wyniku, a nie pełnym inwentarzem.
+
+#### 9.23.6. FreePool i sprzątanie zasobów
+
+Po przejściu pętli, jeśli `handles` jest nie-NULL, wykonywane jest `FreePool(handles)`. Błąd FreePool nadpisuje wynik kodem -1. Następnie kod zeruje wszystkie zebrane rekordy i ustawia licznik na zero. Jest to zachowanie fail-closed: nie publikuje inwentarza po błędzie sprzątania.
+
+Nie oznacza to, że bufor został zwolniony. Błąd FreePool pozostaje nierozwiązanym błędem usługi firmware. Kod nie ponawia zwolnienia, co zapobiega nieuzasadnionemu podwójnemu zwalnianiu.
+
+Gdy jednocześnie wystąpiło przekroczenie pojemności (-2), a następnie FreePool zwróci błąd, końcowy wynik staje się -1 i rekordy są zerowane. Błąd sprzątania ma więc pierwszeństwo przed informacją o obcięciu.
+
+#### 9.23.7. Pokrycie aktualnymi testami
+
+`tests/test_uefi_pci.c` sprawdza:
+- poprawny odczyt tożsamości i BDF;
+- dekodowanie Vendor ID, Device ID, klasy i rewizji;
+- zachowanie surowego Header Type 0x81;
+- poprawną enumerację dwóch uchwytów;
+- zwolnienie tablicy uchwytów po sukcesie;
+- przekroczenie pojemności i częściowy licznik;
+- pojemność zerową;
+- błąd FreePool, wyzerowanie rekordu i licznika.
+
+Atrapy nie mają obecnie przełączników do symulowania błędów `LocateHandleBuffer`, `HandleProtocol`, `Pci.Read` ani `GetLocation`. Nie sprawdzają też:
+- sukcesu LocateHandleBuffer z niespójną parą licznik/wskaźnik;
+- NULL uchwytu w tablicy;
+- NULL interfejsu przy statusie sukcesu (poza samą gałęzią kodu, bez testu);
+- błędu pojedynczego uchwytu, po którym następny uchwyt jest poprawny;
+- niepoprawnego Vendor ID i pozostałych odrzuceń walidatora w ścieżce enumeracji;
+- duplikatów BDF;
+- priorytetu błędu FreePool nad wcześniejszym obcięciem;
+- zawartości całej tablicy po błędach innych niż FreePool.
+
+Obecne testy potwierdzają zatem podstawowy przebieg, ograniczenie pojemności i fail-closed dla FreePool, ale nie dowodzą odporności na błędy pojedynczych uchwytów ani kompletności inwentarza.
+
+#### 9.23.8. Zalecenia dla osobnej zmiany implementacyjnej
+
+Przed wdrożeniem enumeratora jako źródła wiarygodnego inwentarza należy zaprojektować:
+1. jawny status kompletności: COMPLETE, PARTIAL, TRUNCATED, SERVICE_FAILURE lub równoważny model;
+2. licznik uchwytów wejściowych, poprawnych rekordów i pominięć z rozróżnieniem przyczyn;
+3. regułę, czy błąd pojedynczego uchwytu przerywa enumerację, czy pozwala kontynuować, ale obowiązkowo oznacza wynik PARTIAL;
+4. spójne udokumentowanie kodów zwracanych przez funkcje i zasad używania częściowych rekordów;
+5. zachowanie fail-closed dla błędu FreePool oraz diagnostykę nierozstrzygniętego błędu firmware;
+6. sprawdzenie NULL uchwytów i jawne rozstrzygnięcie niespójnych par licznik/wskaźnik;
+7. testy atrap dla każdego statusu usług, błędów odczytu, błędnych danych, mieszanego zestawu poprawnych i wadliwych uchwytów, duplikatów oraz błędów sprzątania;
+8. sprawdzenie integracji z protokołem startowym, aby żaden częściowy inwentarz nie był prezentowany jako kompletny.
+
+Nie przesądza się, czy metadane kompletności powinny trafić do `VGK_BOOT_INFO`, osobnego rekordu diagnostycznego czy nowej wersji kontraktu. Decyzja wymaga odrębnego projektu i kontroli zgodności z dokumentem nadrzędnym.
+
+#### 9.23.9. Status i decyzja audytowa
+
+- Potwierdzono poprawne sprawdzanie podstawowych argumentów wejściowych.
+- Potwierdzono, że odczyt tożsamości publikuje rekord dopiero po poprawnym odczycie i walidacji.
+- Potwierdzono, że błędy pojedynczych uchwytów są cicho pomijane, bez licznika i oznaczenia niekompletności.
+- Potwierdzono, że przekroczenie pojemności zwraca częściowy wynik z kodem -2.
+- Potwierdzono, że błąd FreePool zeruje rekordy i licznik oraz zwraca -1.
+- Nie potwierdzono odporności na błędy LocateHandleBuffer, HandleProtocol, Pci.Read i GetLocation w testach jednostkowych.
+- Nie potwierdzono kompletności listy uchwytów względem fizycznej topologii PCI.
+
+**Decyzja audytowa:** obecny wynik enumeracji nie może być bez dodatkowych metadanych traktowany jako dowód kompletnego wykrycia urządzeń PCI. Ciche pominięcia muszą zostać usunięte lub jawnie oznaczone w osobnej, zatwierdzonej zmianie implementacyjnej. W ramach niniejszego audytu nie zmieniono kodu, ABI, testów ani zachowania startowego.
+
 ## 10. Wnioski i kolejność prac
 
 1. Zachować obecny skaner PCI jako ograniczoną inwentaryzację tylko do odczytu.
