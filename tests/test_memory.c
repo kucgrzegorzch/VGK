@@ -118,11 +118,6 @@ int main(void)
            VGK_MEMORY_NO_MEMORY);
     EXPECT(first_allocation == 0U);
 
-    if (failures != 0) {
-        fprintf(stderr, "VGK memory allocator: %d test(s) failed\n", failures);
-        return 1;
-    }
-
     /* ACPI RSDP may straddle a page boundary: reserve both pages. */
     boot_info.flags = VGK_BOOT_FLAG_ACPI;
     boot_info.acpi_rsdp_address = UINT64_C(0x150FF0);
@@ -173,6 +168,49 @@ int main(void)
     memory_map[2].length -= PAGE;
     EXPECT(vgk_memory_init(&boot_info) == VGK_MEMORY_BAD_MAP);
     memory_map[2].length += PAGE;
+
+    /*
+     * Exercise both merge directions: first merge a freed page to its left
+     * neighbour, then bridge the gap between the merged range and the
+     * untouched free range. All three pages must return to one free range.
+     */
+    memory_map[2].length = UINT64_C(0x40000);
+    memory_map[3].base = UINT64_C(0x150000);
+    memory_map[3].length = UINT64_C(0x13000);
+    boot_info.page_table_pool_pages =
+        VGK_BOOT_PAGE_TABLE_POOL_INITIAL_PAGES;
+    boot_info.kernel_physical_base = UINT64_C(0x161000);
+    boot_info.kernel_size = PAGE;
+    boot_info.kernel_entry = UINT64_C(0x161000);
+    boot_info.kernel_segments[0].physical_base = UINT64_C(0x161000);
+    boot_info.kernel_segments[0].memory_size = PAGE;
+    EXPECT(vgk_memory_init(&boot_info) == VGK_MEMORY_OK);
+    EXPECT(vgk_memory_alloc_pages(1U, 1U, &first_allocation) ==
+           VGK_MEMORY_OK);
+    EXPECT(first_allocation == UINT64_C(0x101000));
+    EXPECT(vgk_memory_alloc_pages(1U, 1U, &second_allocation) ==
+           VGK_MEMORY_OK);
+    EXPECT(second_allocation == UINT64_C(0x102000));
+    {
+        uint64_t third_allocation = 0;
+        EXPECT(vgk_memory_alloc_pages(1U, 1U, &third_allocation) ==
+               VGK_MEMORY_OK);
+        EXPECT(third_allocation == UINT64_C(0x103000));
+        EXPECT(vgk_memory_free_pages(first_allocation, 1U) ==
+               VGK_MEMORY_OK);
+        EXPECT(vgk_memory_free_pages(second_allocation, 1U) ==
+               VGK_MEMORY_OK);
+        EXPECT(vgk_memory_free_pages(third_allocation, 1U) ==
+               VGK_MEMORY_OK);
+    }
+    EXPECT(vgk_memory_get_stats(&stats) == VGK_MEMORY_OK);
+    EXPECT(stats.free_pages == stats.total_pages);
+    EXPECT(stats.free_range_count == stats.managed_range_count);
+
+    if (failures != 0) {
+        fprintf(stderr, "VGK memory allocator: %d test(s) failed\n", failures);
+        return 1;
+    }
 
     puts("OK: allocator stron pamieci – zakresy, wyrownanie, scalanie i ochrona przed podwojnym zwolnieniem.");
     return 0;
