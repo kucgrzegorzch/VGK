@@ -260,6 +260,96 @@ Testy QEMU/OVMF powinny potwierdzać zachowanie konkretnego obrazu firmware uży
 - EDK II, `MdeModulePkg/Bus/Pci/PciBusDxe/PciEnumeratorSupport.c` — `PciPciDeviceInfoCollector()`, skanowanie funkcji i rekurencyjne przejście przez mostki: https://github.com/tianocore/edk2/blob/master/MdeModulePkg/Bus/Pci/PciBusDxe/PciEnumeratorSupport.c
 - EDK II UEFI Driver Writer's Guide, 3.15.2 — łączenie sterownika magistrali PCI i tworzenie uchwytów potomnych: https://tianocore-docs.github.io/edk2-UefiDriverWritersGuide/draft/3_foundation/315_platform_initialization/3152_connecting_the_pci_bus.html
 
+### 9.20. Wiarygodność stanu sterownika magistrali UEFI PCI i kolejność enumeracji
+
+#### 9.20.1. Pytanie audytowe
+
+Celem jest ustalenie, czy VGK może wykazać, że sterownik magistrali PCI UEFI został uruchomiony i zakończył enumerację przed pobraniem uchwytów EFI_PCI_IO_PROTOCOL. Sam fakt, że LocateHandleBuffer(ByProtocol, gEfiPciIoProtocolGuid, ...) zwrócił uchwyty, nie odpowiada na pytanie o kompletność całej magistrali ani o stan wszystkich kontrolerów hosta.
+
+#### 9.20.2. Co potwierdza model sterownika UEFI
+
+UEFI Driver Model rozdziela:
+- instalację protokołu EFI_DRIVER_BINDING_PROTOCOL przez obraz sterownika;
+- sprawdzenie obsługi kontrolera przez Supported();
+- rzeczywiste rozpoczęcie zarządzania kontrolerem przez Start();
+- wywołanie tych usług przez EFI_BOOT_SERVICES.ConnectController().
+
+Dla sterownika magistrali Start() może odkrywać i enumerować urządzenia potomne oraz tworzyć ich uchwyty. UEFI wskazuje, że wymagane PCI Enumeration musi zostać wykonane przed uruchomieniem sterownika magistrali PCI albo jako część jego implementacji. Szczegóły enumeracji pozostają zależne od platformy.
+
+Wniosek: protokół Driver Binding zainstalowany na uchwycie obrazu sterownika nie dowodzi, że sterownik został połączony z konkretnym kontrolerem hosta. Z kolei uchwyt z protokołem PCI I/O jest dowodem, że dany interfejs został zainstalowany na tym uchwycie, ale nie jest dowodem, że wszystkie kontrolery hosta zostały obsłużone i cała topologia została wyliczona.
+
+#### 9.20.3. Co robi aktualny VGK
+
+W aktualnym boot/uefi/uefi_pci.c:
+- vgk_uefi_pci_enumerate() wywołuje LocateHandleBuffer(ByProtocol, gEfiPciIoProtocolGuid, ...);
+- dla zwróconych uchwytów pobiera interfejs przez HandleProtocol();
+- odczytuje identyfikację przez Pci.Read i lokalizację przez GetLocation();
+- nie wywołuje w tej funkcji ConnectController(), nie pobiera protokołu Driver Binding i nie sprawdza wyniku Start() sterownika magistrali.
+
+W boot/uefi/uefi_services.h prefiks Boot Services zawiera typowane wskaźniki m.in. dla HandleProtocol, ExitBootServices i LocateHandleBuffer. Dziewięć pozycji pomiędzy ExitBootServices a LocateHandleBuffer jest zachowanych jako nieprzezroczysta tablica wskaźników; nie ma w niej zadeklarowanego, typowanego pola ConnectController. W rezultacie obecny interfejs VGK nie daje tej ścieżce jawnej możliwości wywołania tej usługi w sposób kontrolowany i sprawdzony typami.
+
+Nie stwierdzono w analizowanym module PCI mechanizmu, który potwierdzałby, że firmware połączyło sterownik magistrali ze wszystkimi kontrolerami PCI przed pobraniem uchwytów. Nie jest to dowód, że firmware tego nie zrobiło — jest to brak dowodu i brak jawnej kontroli po stronie VGK.
+
+#### 9.20.4. Znaczenie kolejności i statusów
+
+LocateHandleBuffer(ByProtocol) wyszukuje uchwyty już obecne w bazie UEFI i obsługujące wskazany protokół. Nie uruchamia sterownika magistrali, nie wywołuje Supported() ani Start() i nie wymusza zakończenia enumeracji.
+
+Z tego wynikają następujące rozróżnienia:
+1. **Uchwyt zwrócony i poprawnie odczytany** — istnieje uchwyt widoczny w migawce bazy UEFI, na którym można uzyskać PCI I/O i odczytać dane.
+2. **Uchwyt zwrócony, ale błędny odczyt** — firmware udostępniło uchwyt, lecz VGK nie potrafi poprawnie pobrać interfejsu, konfiguracji lub lokalizacji.
+3. **Brak uchwytu** — nie pozwala rozstrzygnąć, czy funkcja fizycznie nie istnieje, czy nie została jeszcze wyliczona, nie została udostępniona albo sterownik nie został uruchomiony dla odpowiedniego kontrolera.
+4. **EFI_NOT_FOUND** — oznacza, że w chwili wyszukiwania nie znaleziono uchwytu z tym protokołem; nie jest potwierdzeniem braku urządzeń fizycznych.
+5. **Inny błąd usługi** — oznacza nieudane pobranie inwentarza i nie może być zamieniany na pustą, poprawną listę.
+6. **Zmiana bazy uchwytów po pobraniu listy** — późniejsze połączenie sterownika, hot-plug lub inna zmiana może sprawić, że wcześniej pobrana lista nie jest już aktualna. Obecny kod nie prowadzi ponownego uzgadniania migawki.
+
+W aktualnym kodzie każdy status błędu LocateHandleBuffer kończy się wynikiem -1, a więc także EFI_NOT_FOUND nie jest publikowany jako poprawny pusty inwentarz. Jest to bezpieczniejsze niż uznanie braku uchwytów za dowód braku sprzętu, ale interfejs wyniku nie rozróżnia przyczyny niedostępności.
+
+#### 9.20.5. Czy VGK powinien sam uruchamiać ConnectController
+
+Nie należy automatycznie dodawać bezwarunkowego połączenia wszystkich kontrolerów PCI bez osobnego projektu. ConnectController() uruchamia mechanizm UEFI Driver Model i może spowodować rozpoczęcie pracy nie tylko sterownika magistrali, lecz także sterowników urządzeń. Może to prowadzić do alokacji zasobów, instalacji kolejnych protokołów, uruchomienia sterowników pochodzących z firmware lub Option ROM oraz innych skutków ubocznych w środowisku przedstartowym.
+
+Przed podjęciem decyzji trzeba wybrać i udokumentować jeden z modeli:
+
+- **Model zależny od firmware:** VGK nie łączy sterowników samodzielnie. Inwentarz jest migawką uchwytów PCI I/O już udostępnionych przez firmware. Raportuje się ograniczenia i nie deklaruje pełnej enumeracji.
+- **Model jawnego połączenia:** VGK identyfikuje właściwe uchwyty kontrolerów głównych PCI Root Bridge I/O, stosuje zatwierdzoną politykę ConnectController(), kontroluje statusy połączenia, a dopiero potem pobiera uchwyty PCI I/O. Trzeba określić zakres rekurencji i ograniczyć niepożądane uruchamianie sterowników urządzeń.
+- **Model weryfikacji bez uruchamiania:** VGK zbiera dostępne informacje diagnostyczne o uchwytach i sterownikach, ale nie próbuje naprawiać ani zmieniać stanu firmware. Taki model może wykryć część braków, lecz nie dowiedzie kompletności topologii bez niezależnego źródła enumeracji.
+
+Na obecnym etapie nie wybiera się jeszcze modelu jawnego łączenia. Nie dodaje się wywołania ConnectController(), nie zmienia się tabeli usług UEFI i nie wykonuje zapisów do konfiguracji PCI.
+
+#### 9.20.6. Wymagania testowe
+
+Przed uznaniem kolejności za wiarygodną wymagane są testy z atrapami usług UEFI obejmujące:
+- LocateHandleBuffer wywołane dopiero po zakończeniu zatwierdzonego etapu połączenia sterownika — w modelu jawnym;
+- brak wywołania ConnectController w modelu zależnym od firmware i jawne oznaczenie wyniku jako migawki firmware;
+- ConnectController zwracające sukces, błąd urządzenia, brak zasobów i inne statusy błędów;
+- brak uchwytów PCI I/O przed połączeniem oraz pojawienie się uchwytów po poprawnym Start();
+- częściowe powodzenie: część kontrolerów hosta uruchomiona, część zakończona błędem;
+- sterownik magistrali, który nie tworzy wszystkich uchwytów w jednym wywołaniu Start();
+- urządzenia za jednym mostkiem i za zagnieżdżonymi mostkami;
+- ponowne pobranie migawki po połączeniu oraz porównanie liczby i BDF uchwytów;
+- EFI_NOT_FOUND odróżnione od błędu usługi i od niekompletnego wyniku;
+- brak duplikatów BDF oraz deterministyczne raportowanie pominiętych uchwytów;
+- kontrolę, że testy nie wykonują zapisów do przestrzeni konfiguracji PCI i nie aktywują BAR/MMIO.
+
+Testy QEMU/OVMF potwierdzą wyłącznie zachowanie konkretnego obrazu firmware. Potrzebne będą również testy na fizycznych platformach z różnymi implementacjami UEFI, w tym z różnymi kontrolerami hosta i topologiami mostków.
+
+#### 9.20.7. Status i decyzja
+
+- Potwierdzono, że UEFI Driver Model używa ConnectController() do wywołania usług Supported() i Start() sterowników.
+- Potwierdzono, że Start() sterownika magistrali może tworzyć uchwyty potomnych urządzeń, a enumeracja PCI musi być wykonana przed uruchomieniem sterownika lub w jego implementacji.
+- Potwierdzono, że aktualny enumerator VGK wyszukuje istniejące uchwyty PCI I/O i nie uruchamia samodzielnie mechanizmu ConnectController().
+- Potwierdzono, że aktualny prefiks usług VGK nie udostępnia typowanego wskaźnika ConnectController; odpowiedni slot tabeli pozostaje częścią nieprzezroczystego obszaru zachowującego układ ABI.
+- Nie potwierdzono, czy firmware komputera docelowego VGK połączyło sterownik magistrali PCI ze wszystkimi kontrolerami hosta przed pobraniem uchwytów.
+- Nie potwierdzono kompletności enumeracji na fizycznym sprzęcie.
+- Nie zmieniono kodu, ABI, testów, wersji protokołu startowego ani zachowania uruchamiania.
+
+**Decyzja audytowa:** sukces LocateHandleBuffer(ByProtocol) potwierdza wyłącznie istnienie uchwytów PCI I/O widocznych w danej chwili. Nie dowodzi, że sterownik magistrali PCI został uruchomiony dla wszystkich kontrolerów ani że enumeracja całej topologii została zakończona. Do czasu zatwierdzenia osobnej polityki łączenia sterowników VGK musi traktować wynik jako migawkę firmware, a brak uchwytów jako stan nierozstrzygający. Nie wolno deklarować kompletności inwentarza na podstawie samego sukcesu wyszukiwania.
+
+**Źródła wykorzystane w sekcji 9.20:**
+- UEFI Specification 2.10, rozdział 11 — UEFI Driver Model, rola ConnectController() i wywołanie Supported()/Start(): https://uefi.org/specs/UEFI/2.10/11_Protocols_UEFI_Driver_Model.html
+- UEFI Specification 2.10, rozdział 14.3.5–14.3.7 — model sterownika magistrali PCI i warunek wykonania enumeracji: https://uefi.org/specs/UEFI/2.10/14_Protocols_PCI_Bus_Support.html
+- UEFI Specification 2.10, rozdział 7.3 — usługi Boot Services, w tym ConnectController() i LocateHandleBuffer(): https://uefi.org/specs/UEFI/2.10/07_Services_Boot_Services.html
+
 ## 10. Wnioski i kolejność prac
 
 1. Zachować obecny skaner PCI jako ograniczoną inwentaryzację tylko do odczytu.
