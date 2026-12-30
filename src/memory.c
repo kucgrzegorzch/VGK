@@ -7,6 +7,10 @@ typedef struct {
     uint64_t page_count;
 } VGK_MEMORY_RANGE;
 
+/* Exact outstanding blocks; this early allocator is single-core only. */
+static VGK_MEMORY_RANGE active_allocations[VGK_MEMORY_MAX_ALLOCATIONS];
+static size_t active_allocation_count;
+
 static VGK_MEMORY_RANGE managed_ranges[VGK_MEMORY_MAX_RANGES];
 static VGK_MEMORY_RANGE free_ranges[VGK_MEMORY_MAX_RANGES];
 static size_t managed_range_count;
@@ -44,6 +48,11 @@ static void clear_allocator(void)
     free_range_count = 0;
     total_pages = 0;
     available_pages = 0;
+    active_allocation_count = 0;
+    for (size_t i = 0; i < VGK_MEMORY_MAX_ALLOCATIONS; ++i) {
+        active_allocations[i].base = 0;
+        active_allocations[i].page_count = 0;
+    }
     allocator_initialized = 0;
 }
 
@@ -339,6 +348,7 @@ VGK_MEMORY_RESULT vgk_memory_alloc_pages(
 {
     uint64_t alignment_bytes;
     uint64_t allocation_bytes;
+    size_t allocation_slot = VGK_MEMORY_MAX_ALLOCATIONS;
 
     if (physical_address == 0)
         return VGK_MEMORY_INVALID_ARGUMENT;
@@ -351,6 +361,14 @@ VGK_MEMORY_RESULT vgk_memory_alloc_pages(
         page_count > UINT64_MAX / VGK_MEMORY_PAGE_SIZE)
         return VGK_MEMORY_INVALID_ARGUMENT;
 
+    for (size_t i = 0; i < VGK_MEMORY_MAX_ALLOCATIONS; ++i) {
+        if (active_allocations[i].page_count == 0) {
+            allocation_slot = i;
+            break;
+        }
+    }
+    if (allocation_slot == VGK_MEMORY_MAX_ALLOCATIONS)
+        return VGK_MEMORY_ALLOCATION_CAPACITY;
     if (page_count > available_pages)
         return VGK_MEMORY_NO_MEMORY;
 
@@ -404,6 +422,9 @@ VGK_MEMORY_RESULT vgk_memory_alloc_pages(
             --free_range_count;
         }
 
+        active_allocations[allocation_slot].base = aligned_base;
+        active_allocations[allocation_slot].page_count = page_count;
+        ++active_allocation_count;
         available_pages -= page_count;
         *physical_address = aligned_base;
         return VGK_MEMORY_OK;
@@ -420,6 +441,7 @@ VGK_MEMORY_RESULT vgk_memory_free_pages(
     uint64_t end;
     size_t insert_at = 0;
     size_t managed_index = 0;
+    size_t allocation_index = VGK_MEMORY_MAX_ALLOCATIONS;
     int belongs_to_managed_range = 0;
     int merge_left;
     int merge_right;
@@ -438,6 +460,18 @@ VGK_MEMORY_RESULT vgk_memory_free_pages(
     if (physical_address > UINT64_MAX - bytes)
         return VGK_MEMORY_OVERFLOW;
     end = physical_address + bytes;
+
+    /* A free is valid only for the exact base and size returned by alloc. */
+    for (size_t i = 0; i < VGK_MEMORY_MAX_ALLOCATIONS; ++i) {
+        if (active_allocations[i].page_count != 0 &&
+            active_allocations[i].base == physical_address &&
+            active_allocations[i].page_count == page_count) {
+            allocation_index = i;
+            break;
+        }
+    }
+    if (allocation_index == VGK_MEMORY_MAX_ALLOCATIONS)
+        return VGK_MEMORY_ALLOCATION_NOT_FOUND;
 
     for (managed_index = 0;
          managed_index < managed_range_count; ++managed_index) {
@@ -514,6 +548,9 @@ VGK_MEMORY_RESULT vgk_memory_free_pages(
     }
 
     available_pages += page_count;
+    active_allocations[allocation_index].base = 0;
+    active_allocations[allocation_index].page_count = 0;
+    --active_allocation_count;
     return VGK_MEMORY_OK;
 }
 
