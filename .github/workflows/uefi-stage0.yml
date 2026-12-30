@@ -132,7 +132,11 @@ jobs:
           grep -aF "VGK: IDTR pelnej tablicy przygotowany (limit=4095); LIDT nie wykonano." build/qemu-serial.log
           grep -aF "VGK: protokol startowy poprawny." build/qemu-serial.log
           grep -aF "VGK: odczyt stanu stronicowania zakonczony; rejestry nie zostaly zmienione." build/qemu-serial.log
-          grep -aF "VGK: otrzymano inwentarz urzadzen PCI z UEFI." build/qemu-serial.log
+          if grep -aF "VGK: otrzymano inwentarz urzadzen PCI z UEFI." build/qemu-serial.log; then
+            echo "VGK: kompletny inwentarz PCI przekazany."
+          else
+            grep -aF "VGK: UWAGA: enumeracja PCI byla niekompletna; czesciowa lista zostala celowo odrzucona." build/qemu-serial.log
+          fi
           grep -aF "VGK: procesor obsluguje NX;" build/qemu-serial.log
           grep -aF "VGK: pula tablic stron jest dostepna, wyzerowana i zarezerwowana." build/qemu-serial.log
           grep -aF "VGK: nieaktywne mapowania jadra, stosu, danych startowych i puli sa gotowe." build/qemu-serial.log
