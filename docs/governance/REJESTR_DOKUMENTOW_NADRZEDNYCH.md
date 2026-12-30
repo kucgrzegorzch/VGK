@@ -54,3 +54,13 @@ Po odzyskaniu pełnego tekstu należy umieścić go pod docelową ścieżką kan
 Każde dodanie, przeniesienie lub zastąpienie dokumentu nadrzędnego wymaga aktualizacji tego rejestru i odnośnika w głównym `README.md`. Nie tworzyć kolejnych kopii pełnego dokumentu w różnych katalogach. Jedna wersja kanoniczna, a pozostałe miejsca mają zawierać wyłącznie odnośniki do niej.
 
 **Stan na 30 grudnia 2026 r.:** rejestr jest przygotowany jako trwały punkt wejścia. Pełny tekst rozbudowanych założeń pozostaje do odzyskania z historii wcześniejszych rozmów; obecny plik w PR #80 nie jest uznany za pełną wersję.
+
+## 5. Odrębny rejestr pakietów wymagań VGK — nie utożsamiać z założeniami nadrzędnymi
+
+W projekcie występuje także osobny strumień zatwierdzania wymagań systemowych w pakietach. Obowiązujący format pracy, potwierdzony przez użytkownika, to 10 punktów systemowych po 20 wymagań szczegółowych (łącznie 200 wymagań) i jedna decyzja zatwierdzająca pakiet. Zatwierdzenie systemowe oznacza zamknięcie etapu specyfikacji pakietu; **nie oznacza implementacji, integracji, testów ani weryfikacji bezpieczeństwa**.
+
+Tych pakietów — w tym numeracji `2.xxx` i późniejszych serii — **nie wolno automatycznie utożsamiać z pierwotnymi punktami 1–61 dokumentu „Główne założenia systemowe VGK”** ani dopisywać do niego bez sprawdzenia źródła, kolejności, treści i decyzji użytkownika. Są to powiązane, ale odrębne warstwy dokumentacji.
+
+Wcześniejsza historia rozmów zawiera wiele zakresów pakietów zatwierdzonych systemowo, ale nie udało się potwierdzić jednego kompletnego, kanonicznego pliku katalogującego wszystkie pakiety. Nie tworzyć fikcyjnego katalogu z lukami uzupełnionymi domysłami. Do odzyskania katalogu należy wykorzystywać zapisane rozmowy i zachować rozdział: *zatwierdzone systemowo* kontra *wdrożone i przetestowane*.
+
+**Priorytet projektu z 28 grudnia 2026 r.:** przerwać powtarzanie kolejnych dziedzin i pakietów. Skupić pracę na ukończeniu, zbudowaniu, przetestowaniu i udostępnieniu pobieralnego systemu VGK; brakujące dziedziny i wymagania uzupełniać późniejszymi aktualizacjami. Nie rozpoczynać kolejnych pakietów dziedzin bez wyraźnej zmiany decyzji użytkownika.
