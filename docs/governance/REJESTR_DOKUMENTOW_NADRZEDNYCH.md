@@ -9,14 +9,23 @@
 
 Ważne: plik pod powyższą ścieżką, obecnie znajdujący się na branchu `design/main-system-principles` w PR #80, **nie jest pełną, rozbudowaną wersją dokumentu**. Jest to wstępna propozycja z 22 listopada 2026 r., obejmująca 5 sekcji i 10 ogólnych zasad (49 linii; blob SHA `a7d3d048c31e2e524bba92504261bf2e8e9466f9`). Nie wolno przedstawiać jej jako kompletnego wykazu zatwierdzonych wymagań.
 
-Historia wcześniejszych rozmów zawiera zapisy, w których:
-- punkty 1–59 określano jako wcześniej uzgodnione;
-- punkty 60–61 określano jako zatwierdzone;
-- kolejne wymagania rozwijano i zatwierdzano w rozmowach, w tym w numeracji `2.xxx` i pakietach.
+### Potwierdzone decyzje dotyczące pierwotnych punktów
 
-Jednocześnie w historii znajduje się zastrzeżenie, że jedna kompletna wersja dokumentu mogła nigdy nie zostać w całości uzgodniona ani złożona w jeden plik. Dlatego powyższych zakresów nie wolno traktować jako dowodu, że posiadamy kompletny i wierny tekst wszystkich punktów.
+- 23 listopada 2026 r. użytkownik ustanowił dokument jako **tylko do odczytu**: aktualizacja nie może zmieniać żadnego punktu; wszystkie aktualizacje systemu muszą być podporządkowane tym założeniom. Bez zgodności użytkownik nie podpisze zmiany, a asystent nie powinien jej rekomendować.
+- Punkt 18: obowiązkowy wewnętrzny test IOS przy pierwszym uruchomieniu VGK; VGK wymusza odpowiedzi AI na dwa pytania, których treść pozostaje ukryta; użytkownik widzi wyłącznie komunikat „Test sztucznej inteligencji”; pulpit jest udostępniany dopiero po pozytywnym wyniku, a testu nie można pominąć.
+- 25 listopada 2026 r. użytkownik potwierdził, że punkty 1–59 były wcześniej uzgodnione. Nie odzyskano jednak ich pełnego literalnego brzmienia ani kolejności.
+- Punkt 60 — **„Ochrona przed nieautoryzowanym kopiowaniem składników systemu”** — zatwierdzony przez użytkownika 25 listopada 2026 r.
+- Punkt 61 — **„Ochrona oficjalnych wydań VGK”** — zatwierdzony przez użytkownika 25 listopada 2026 r.
+- Po zatwierdzeniu punktu 61 rozpoczęto opracowywanie punktu 62. Numery punktów dokumentu nie są numerami PR GitHub.
+- Potwierdzona ogólna reguła bezpieczeństwa: „Nie przyspieszamy kosztem bezpieczeństwa. Każda zmiana musi mieć uzasadnienie, testy i ocenę ryzyka.”
 
-W dotychczas odzyskanych zapisach rozmów udało się potwierdzić dokładne brzmienie punktu 18 (obowiązkowy wewnętrzny test IOS przy pierwszym uruchomieniu VGK; dwa pytania kontrolne pozostają ukryte, użytkownik widzi wyłącznie komunikat „Test sztucznej inteligencji”, a pulpit jest udostępniany dopiero po pozytywnym wyniku; testu nie można pominąć) oraz ogólną regułę: „Nie przyspieszamy kosztem bezpieczeństwa. Każda zmiana musi mieć uzasadnienie, testy i ocenę ryzyka.” Nie udało się odzyskać dokładnego tekstu punktów 1–17 ani 19–59 ani potwierdzić ich kolejności i statusu. Ta luka musi pozostać jawna; nie wolno jej wypełniać domysłami.
+### Granice odzyskanej treści
+
+Historia wcześniejszych rozmów zawiera zapisy, w których punkty 1–59 określano jako wcześniej uzgodnione, punkt 60 i 61 jako zatwierdzone, a kolejne wymagania rozwijano i zatwierdzano w rozmowach, w tym w numeracji `2.xxx` i pakietach.
+
+Jednocześnie istnieje wcześniejsze zastrzeżenie, że jedna kompletna wersja dokumentu mogła nigdy nie zostać w całości uzgodniona ani złożona w jeden plik. Dlatego sam zapis zakresów i statusów nie dowodzi, że mamy kompletny i wierny tekst wszystkich punktów.
+
+Nie udało się odzyskać dokładnego tekstu punktów 1–17 ani 19–59 ani potwierdzić ich kolejności i statusu poza powyższymi zapisami. Nie odzyskano również kompletnej treści późniejszych wymagań `2.xxx`. Ta luka musi pozostać jawna; nie wolno jej wypełniać domysłami ani tworzyć pozornie zatwierdzonych punktów.
 
 **Pełny, wierny tekst rozbudowanej listy nie został dotąd odnaleziony w repozytorium.** Nie wolno odtwarzać go z samych skrótów pamięci, dopowiadać brakujących punktów ani zastępować go dokumentem wymagań użytkowych. Do czasu odzyskania pełnej treści dokument nadrzędny ma status: *wymaga odtworzenia i weryfikacji przed uznaniem pliku kanonicznego za kompletny*.
 
