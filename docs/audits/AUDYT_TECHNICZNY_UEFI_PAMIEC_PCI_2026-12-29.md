@@ -721,6 +721,87 @@ Nie przesądza się, czy metadane kompletności powinny trafić do `VGK_BOOT_INF
 
 **Decyzja audytowa:** obecny wynik enumeracji nie może być bez dodatkowych metadanych traktowany jako dowód kompletnego wykrycia urządzeń PCI. Ciche pominięcia muszą zostać usunięte lub jawnie oznaczone w osobnej, zatwierdzonej zmianie implementacyjnej. W ramach niniejszego audytu nie zmieniono kodu, ABI, testów ani zachowania startowego.
 
+### 9.24. Kontrola przekazywania inwentarza PCI do jądra VGK
+
+#### 9.24.1. Zakres
+
+Sprawdzono kontrakt `VGK_BOOT_INFO` w `include/vgk_boot_info.h`, wywołanie enumeratora w `boot/uefi/bootx64.c`, walidację protokołu startowego oraz odbiór danych w `src/kernel_native.c`. Celem było ustalenie, czy niepełny wynik enumeracji może zostać przedstawiony jądru jako kompletny.
+
+#### 9.24.2. Mapowanie statusu enumeratora na flagi protokołu
+
+Lądownik wywołuje `vgk_uefi_pci_enumerate()` z pojemnością `VGK_BOOT_MAX_PCI_DEVICES` (128). Następnie:
+- dla statusu 0 ustawia `pci_device_count`, rozmiar wpisu i `VGK_BOOT_FLAG_PCI`;
+- dla statusu -2 ustawia te same pola oraz `VGK_BOOT_FLAG_PCI_TRUNCATED`;
+- dla statusu -1 nie ustawia flagi PCI i nie publikuje licznika.
+
+Błąd enumeracji PCI nie blokuje uruchomienia jądra — inwentarz ma charakter diagnostyczny. Jest to jawna decyzja kodu lądownika.
+
+#### 9.24.3. Nierozpoznany wynik częściowy
+
+Enumerator pomija wadliwe uchwyty i kontynuuje pętlę. Jeżeli przynajmniej jeden uchwyt zostanie odczytany poprawnie, a inne zostaną pominięte, funkcja nadal zwraca status 0, ponieważ wynik -2 dotyczy wyłącznie braku miejsca w tablicy, a -1 błędu usługi lub argumentów.
+
+Lądownik nie ma zatem informacji o liczbie uchwytów pominiętych przez enumerator. Ustawia zwykłą flagę `VGK_BOOT_FLAG_PCI`, bez flagi obcięcia. To samo może się zdarzyć, gdy wszystkie uchwyty zostaną pominięte z powodu błędów odczytu: status enumeratora pozostaje 0, licznik wynosi zero, a flaga PCI zostaje ustawiona. Protokół nie odróżnia wtedy „firmware udostępniło zero funkcji” od „wszystkie udostępnione uchwyty nie przeszły odczytu”.
+
+To potwierdza, że niekompletność wykryta w sekcji 9.23 nie jest tylko brakiem diagnostyki wewnętrznej enumeratora — przenosi się do kontraktu startowego i może być niewidoczna dla jądra.
+
+#### 9.24.4. Walidacja pól PCI w VGK_BOOT_INFO
+
+`vgk_boot_info_is_valid()` sprawdza:
+- zgodność rozmiaru wpisu z `sizeof(VGK_PCI_DEVICE)`;
+- licznik nie większy niż 128;
+- dla flagi `PCI_TRUNCATED` wymaga licznika równego maksymalnej pojemności;
+- zakres numeru urządzenia i funkcji;
+- Vendor ID różny od 0xFFFF;
+- brak powtórzonych adresów segment/bus/device/function;
+- wyzerowanie niewykorzystanych wpisów;
+- gdy flaga PCI nie jest ustawiona, wymaga zerowego licznika, rozmiaru wpisu i całej tablicy.
+
+Walidator nie sprawdza jednak kompletności względem liczby uchwytów UEFI ani nie ma pola na liczbę błędnych/pominiętych uchwytów. Zbiór poprawnych rekordów może więc przejść walidację jako poprawny inwentarz mimo niepełnego źródła.
+
+Walidator sprawdza podstawowe pola BDF i Vendor ID, ale nie może na podstawie samego rekordu potwierdzić, że firmware udostępniło wszystkie funkcje urządzeń lub wszystkie kontrolery magistrali.
+
+#### 9.24.5. Odbiór po stronie jądra
+
+`vgk_kernel_main()` najpierw sprawdza cały `VGK_BOOT_INFO` przez `vgk_boot_info_is_valid()`. Następnie:
+- przy `VGK_BOOT_FLAG_PCI` informuje o otrzymaniu inwentarza;
+- przy `VGK_BOOT_FLAG_PCI_TRUNCATED` dodatkowo informuje, że lista została ograniczona do maksymalnej liczby wpisów;
+- bez flagi PCI informuje, że firmware nie udostępniło inwentarza.
+
+Jądro nie otrzymuje żadnej informacji o pominiętych uchwytach, błędach odczytu tożsamości ani niepewności kompletności. Komunikat o otrzymaniu inwentarza może więc dotyczyć zarówno kompletnej listy, jak i nieoznaczonego wyniku częściowego.
+
+Na obecnym etapie jądro traktuje inwentarz jako dane diagnostyczne; nie stwierdzono, aby w analizowanej ścieżce był używany do uruchamiania sterowników urządzeń.
+
+#### 9.24.6. Własność i czas życia danych
+
+Do `VGK_BOOT_INFO` kopiowane są znormalizowane rekordy `VGK_PCI_DEVICE`. Nie są przekazywane uchwyty UEFI ani wskaźniki protokołów PCI I/O. Tablica jest częścią struktury startowej, więc jej zawartość nie zależy od dalszego istnienia uchwytów firmware po `ExitBootServices()`.
+
+To poprawnie oddziela kontrakt VGK od ABI firmware, lecz nie rozwiązuje problemu semantyki kompletności. Trwałość i poprawny układ danych nie są dowodem kompletności ich źródła.
+
+#### 9.24.7. Wymagania dla przyszłej zmiany
+
+Przed użyciem inwentarza jako podstawy decyzji sprzętowych należy:
+1. rozszerzyć wynik enumeratora o liczbę uchwytów wejściowych, poprawnych, pominiętych i przyczyny pominięć;
+2. wprowadzić jawny stan COMPLETE/PARTIAL/TRUNCATED/UNAVAILABLE albo równoważny kontrakt;
+3. przekazać stan niekompletności w wersjonowanym protokole startowym, bez reinterpretowania istniejących flag;
+4. rozszerzyć walidator tak, aby sprawdzał spójność nowych pól i zerowanie pól niewykorzystanych;
+5. rozszerzyć testy walidatora oraz testy integracyjne lądownika/jądra o kompletne, puste, częściowe, obcięte i niedostępne inwentarze;
+6. zapewnić, że jądro nigdy nie interpretuje PARTIAL jako COMPLETE;
+7. zachować zgodność przyszłego lądownika BIOS z tym samym kontraktem lub jasno oznaczyć brak obsługi inwentarza PCI.
+
+Nie należy automatycznie zwiększać wersji protokołu ani zmieniać ABI w ramach samego audytu. Projekt zmiany wymaga osobnego PR i sprawdzenia zgodności z dokumentem nadrzędnym VGK.
+
+#### 9.24.8. Status audytowy
+
+- Potwierdzono, że dane PCI są kopiowane do struktury startowej jako rekordy znormalizowane, bez wskaźników firmware.
+- Potwierdzono, że błąd enumeratora -1 nie blokuje startu jądra.
+- Potwierdzono, że status -2 jest przekazywany jako flaga obcięcia.
+- Potwierdzono, że pominięcia błędnych uchwytów nie zmieniają statusu enumeratora i nie są sygnalizowane w protokole.
+- Potwierdzono, że walidator sprawdza spójność wpisów, duplikaty BDF, limit liczby i wyzerowanie niewykorzystanych rekordów, ale nie kompletność źródła.
+- Potwierdzono, że jądro rozpoznaje wyłącznie obecność, brak i obcięcie inwentarza.
+- Nie potwierdzono, by inwentarz PCI był obecnie podstawą uruchamiania sterowników.
+
+**Decyzja audytowa:** kontrakt startowy zachowuje poprawność strukturalną danych PCI, ale nie przenosi informacji o częściowych błędach enumeracji. Dopóki status kompletności nie zostanie jawnie dodany i przetestowany, inwentarz PCI należy traktować jako obserwację diagnostyczną, nie jako autorytatywny wykaz sprzętu. W tej sekcji nie zmieniono kodu, ABI ani testów.
+
 ## 10. Wnioski i kolejność prac
 
 1. Zachować obecny skaner PCI jako ograniczoną inwentaryzację tylko do odczytu.
