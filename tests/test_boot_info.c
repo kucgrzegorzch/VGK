@@ -232,20 +232,19 @@ int main(void)
         ++failures;
     }
 
-    info.flags = VGK_BOOT_FLAG_PCI | VGK_BOOT_FLAG_PCI_INCOMPLETE;
-    if (!vgk_boot_info_is_valid(&info)) {
-        puts("FAIL: odrzucono jawnie niekompletny inwentarz PCI");
-        ++failures;
-    }
-
     info.flags = VGK_BOOT_FLAG_PCI_INCOMPLETE;
-    if (vgk_boot_info_is_valid(&info)) {
-        puts("FAIL: zaakceptowano niekompletny inwentarz bez flagi PCI");
+    if (!vgk_boot_info_is_valid(&info)) {
+        puts("FAIL: odrzucono status niekompletnej enumeracji bez publikowania listy");
         ++failures;
     }
 
-    info.flags = VGK_BOOT_FLAG_PCI | VGK_BOOT_FLAG_PCI_INCOMPLETE |
-                 VGK_BOOT_FLAG_PCI_TRUNCATED;
+    info.flags = VGK_BOOT_FLAG_PCI | VGK_BOOT_FLAG_PCI_INCOMPLETE;
+    if (vgk_boot_info_is_valid(&info)) {
+        puts("FAIL: zaakceptowano publikowanie czesciowej listy PCI");
+        ++failures;
+    }
+
+    info.flags = VGK_BOOT_FLAG_PCI_INCOMPLETE | VGK_BOOT_FLAG_PCI_TRUNCATED;
     if (vgk_boot_info_is_valid(&info)) {
         puts("FAIL: zaakceptowano sprzeczne flagi niekompletnosci i obciecia PCI");
         ++failures;
