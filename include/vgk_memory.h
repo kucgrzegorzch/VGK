@@ -41,11 +41,13 @@ typedef struct {
  */
 VGK_MEMORY_RESULT vgk_memory_init(const VGK_BOOT_INFO *boot_info);
 
+/* At most VGK_MEMORY_MAX_ALLOCATIONS blocks may be outstanding at once. */
 VGK_MEMORY_RESULT vgk_memory_alloc_pages(
     uint64_t page_count,
     uint64_t alignment_pages,
     uint64_t *physical_address);
 
+/* Free requires the exact address and page count returned by alloc. */
 VGK_MEMORY_RESULT vgk_memory_free_pages(
     uint64_t physical_address,
     uint64_t page_count);
