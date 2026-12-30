@@ -116,6 +116,7 @@ int main(void)
            VGK_MEMORY_ALLOCATION_NOT_FOUND);
     EXPECT(vgk_memory_get_stats(&stats) == VGK_MEMORY_OK);
     EXPECT(stats.free_pages == 33U);
+    EXPECT(stats.free_range_count == 3U);
     EXPECT(vgk_memory_free_pages(second_allocation, 3U) ==
            VGK_MEMORY_ALLOCATION_NOT_FOUND);
     EXPECT(vgk_memory_free_pages(UINT64_C(0x200000), 1U) ==
@@ -247,11 +248,13 @@ int main(void)
         EXPECT(vgk_memory_get_stats(&stats) == VGK_MEMORY_OK);
         {
             uint64_t free_before = stats.free_pages;
+            size_t ranges_before = stats.free_range_count;
             EXPECT(vgk_memory_alloc_pages(1U, 1U, &rejected) ==
                    VGK_MEMORY_ALLOCATION_CAPACITY);
             EXPECT(rejected == 0U);
             EXPECT(vgk_memory_get_stats(&stats) == VGK_MEMORY_OK);
             EXPECT(stats.free_pages == free_before);
+            EXPECT(stats.free_range_count == ranges_before);
         }
         EXPECT(vgk_memory_free_pages(allocations[0], 1U) == VGK_MEMORY_OK);
         EXPECT(vgk_memory_alloc_pages(1U, 1U, &rejected) == VGK_MEMORY_OK);
