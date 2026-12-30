@@ -119,9 +119,9 @@ int main(void)
     EXPECT(vgk_memory_free_pages(second_allocation, 3U) ==
            VGK_MEMORY_ALLOCATION_NOT_FOUND);
     EXPECT(vgk_memory_free_pages(UINT64_C(0x200000), 1U) ==
-           VGK_MEMORY_OUT_OF_RANGE);
+           VGK_MEMORY_ALLOCATION_NOT_FOUND);
     EXPECT(vgk_memory_free_pages(UINT64_C(0x101000), 20U) ==
-           VGK_MEMORY_OUT_OF_RANGE);
+           VGK_MEMORY_ALLOCATION_NOT_FOUND);
 
     first_allocation = UINT64_MAX;
     EXPECT(vgk_memory_alloc_pages(34U, 1U, &first_allocation) ==
