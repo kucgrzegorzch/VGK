@@ -9,13 +9,14 @@
 
 Ważne: plik pod powyższą ścieżką, obecnie znajdujący się na branchu `design/main-system-principles` w PR #80, **nie jest pełną, rozbudowaną wersją dokumentu**. Jest to wstępna propozycja z 22 listopada 2026 r., obejmująca 5 sekcji i 10 ogólnych zasad (49 linii; blob SHA `a7d3d048c31e2e524bba92504261bf2e8e9466f9`). Nie wolno przedstawiać jej jako kompletnego wykazu zatwierdzonych wymagań.
 
-Historia wcześniejszych rozmów potwierdza, że:
-- punkty 1–59 były wcześniej uzgodnione;
-- punkty 60–61 zostały zatwierdzone;
-- dokument pozostawał rozwijany, a kolejne wymagania były zatwierdzane w rozmowach;
-- późniejsze wymagania mają numerację `2.xxx` i były zatwierdzane pakietami.
+Historia wcześniejszych rozmów zawiera zapisy, w których:
+- punkty 1–59 określano jako wcześniej uzgodnione;
+- punkty 60–61 określano jako zatwierdzone;
+- kolejne wymagania rozwijano i zatwierdzano w rozmowach, w tym w numeracji `2.xxx` i pakietach.
 
-**Pełny, wierny tekst tej rozbudowanej listy nie został dotąd odnaleziony w repozytorium.** Nie wolno odtwarzać go z samych skrótów pamięci, dopowiadać brakujących punktów ani zastępować go dokumentem wymagań użytkowych. Do czasu odzyskania pełnej treści dokument nadrzędny ma status: *wymaga odtworzenia i weryfikacji przed uznaniem pliku kanonicznego za kompletny*.
+Jednocześnie w historii znajduje się zastrzeżenie, że jedna kompletna wersja dokumentu mogła nigdy nie zostać w całości uzgodniona ani złożona w jeden plik. Dlatego powyższych zakresów nie wolno traktować jako dowodu, że posiadamy kompletny i wierny tekst wszystkich punktów.
+
+**Pełny, wierny tekst rozbudowanej listy nie został dotąd odnaleziony w repozytorium.** Nie wolno odtwarzać go z samych skrótów pamięci, dopowiadać brakujących punktów ani zastępować go dokumentem wymagań użytkowych. Do czasu odzyskania pełnej treści dokument nadrzędny ma status: *wymaga odtworzenia i weryfikacji przed uznaniem pliku kanonicznego za kompletny*.
 
 Po odzyskaniu pełnego tekstu należy umieścić go pod docelową ścieżką kanoniczną, zachowując historię i sprawdzając zgodność z dotychczasową propozycją. Wszelkie kopie lub skróty muszą wskazywać tę samą wersję i nie mogą być niezależnymi, rozbieżnymi źródłami prawdy.
 
@@ -23,7 +24,7 @@ Po odzyskaniu pełnego tekstu należy umieścić go pod docelową ścieżką kan
 
 | Dokument | Lokalizacja / stan | Rola |
 |---|---|---|
-| Wstępna propozycja 10 zasad | `docs/GLÓWNE_ZAŁOŻENIA_SYSTEMOWE.md`, branch `design/main-system-principles`, PR #80 (Draft, niescalony) | Wstępny szkic; nie zawiera pełnej listy 1–59, 60–61 ani późniejszych `2.xxx`. |
+| Wstępna propozycja 10 zasad | `docs/GLÓWNE_ZAŁOŻENIA_SYSTEMOWE.md`, branch `design/main-system-principles`, PR #80 (Draft, niescalony) | Wstępny szkic; nie zawiera pełnej listy punktów i późniejszych wymagań. |
 | Wymagania użytkowe VGK | `docs/WYMAGANIA_UZYTKOWE_VGK.md`, branch `feature/vgk-product-foundation` | Wymagania funkcjonalne i użytkowe systemu; nie jest dokumentem nadrzędnym. |
 | Polityka nadrzędności | `docs/governance/foundational-assumptions-update-policy.md`, branch `governance/foundational-assumptions-update-policy`, PR #89 (Draft, niescalony) | Określa obowiązkową kontrolę zgodności, dwa zatwierdzenia i zasady odmowy; nie zawiera pełnego wykazu założeń. |
 
