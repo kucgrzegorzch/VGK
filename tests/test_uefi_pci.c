@@ -1,5 +1,6 @@
 #include <stdio.h>
 #include <string.h>
+
 #include "uefi_pci.h"
 
 static unsigned failures;
@@ -9,6 +10,8 @@ static VGK_EFI_PCI_IO_PROTOCOL protocols[2];
 static VGK_EFI_HANDLE handles[2] = {(void *)1, (void *)2};
 static uint32_t free_pool_calls;
 static int fail_free_pool;
+static int fail_second_handle_protocol;
+static int fail_second_config_read;
 
 static VGK_EFI_STATUS VGK_EFIAPI mock_read(
     VGK_EFI_PCI_IO_PROTOCOL *p, uint32_t width, uint32_t offset,
@@ -16,8 +19,12 @@ static VGK_EFI_STATUS VGK_EFIAPI mock_read(
 {
     uint32_t *words = (uint32_t *)buffer;
     unsigned index = (p == &protocols[1]) ? 1U : 0U;
+
     if (width != 2U || offset != 0U || count != 16U || buffer == 0)
         return UINT64_C(0x8000000000000002);
+    if (index == 1U && fail_second_config_read)
+        return UINT64_C(0x8000000000000002);
+
     memset(words, 0, 16U * sizeof(*words));
     words[0] = index == 0U ? UINT32_C(0x12348086) : UINT32_C(0x567810EC);
     words[2] = index == 0U ? UINT32_C(0x03000002) : UINT32_C(0x02000001);
@@ -53,12 +60,15 @@ static VGK_EFI_STATUS VGK_EFIAPI mock_handle_protocol(
     VGK_EFI_HANDLE handle, const VGK_EFI_GUID *guid, void **interface)
 {
     (void)guid;
-    if (handle == handles[0])
+    if (handle == handles[0]) {
         *interface = &protocols[0];
-    else if (handle == handles[1])
+    } else if (handle == handles[1]) {
+        if (fail_second_handle_protocol)
+            return UINT64_C(0x8000000000000002);
         *interface = &protocols[1];
-    else
+    } else {
         return UINT64_C(0x8000000000000002);
+    }
     return 0;
 }
 
@@ -106,7 +116,8 @@ int main(void)
     services.handle_protocol = mock_handle_protocol;
     services.free_pool = mock_free_pool;
 
-    CHECK(vgk_uefi_pci_enumerate(&services, inventory, 2U, &count) == 0,
+    CHECK(vgk_uefi_pci_enumerate(&services, inventory, 2U, &count) ==
+          VGK_UEFI_PCI_ENUMERATE_OK,
           "two-device enumeration failed");
     CHECK(count == 2U, "enumeration returned wrong device count");
     CHECK(inventory[0].vendor_id == 0x8086U &&
@@ -116,28 +127,55 @@ int main(void)
           "enumeration lost second device location");
     CHECK(free_pool_calls == 1U, "firmware handle buffer was not freed");
 
+    fail_second_handle_protocol = 1;
     count = 99U;
-    CHECK(vgk_uefi_pci_enumerate(&services, one_slot, 1U, &count) == -2,
-          "undersized inventory was not rejected");
-    CHECK(count == 1U, "partial count on capacity error is incorrect");
-    CHECK(free_pool_calls == 2U, "handle buffer leaked on capacity error");
+    CHECK(vgk_uefi_pci_enumerate(&services, inventory, 2U, &count) ==
+          VGK_UEFI_PCI_ENUMERATE_INCOMPLETE,
+          "HandleProtocol failure was not reported as incomplete");
+    CHECK(count == 1U && inventory[0].vendor_id == 0x8086U,
+          "valid record was not retained for incomplete inventory");
+    CHECK(free_pool_calls == 2U,
+          "handle buffer was not freed after HandleProtocol failure");
+    fail_second_handle_protocol = 0;
+
+    fail_second_config_read = 1;
+    count = 99U;
+    CHECK(vgk_uefi_pci_enumerate(&services, inventory, 2U, &count) ==
+          VGK_UEFI_PCI_ENUMERATE_INCOMPLETE,
+          "configuration-read failure was not reported as incomplete");
+    CHECK(count == 1U && inventory[0].vendor_id == 0x8086U,
+          "valid record was not retained after configuration-read failure");
+    CHECK(free_pool_calls == 3U,
+          "handle buffer was not freed after configuration-read failure");
+    fail_second_config_read = 0;
 
     count = 99U;
-    CHECK(vgk_uefi_pci_enumerate(&services, 0, 0U, &count) == -2,
-          "zero-capacity inventory was not rejected");
+    CHECK(vgk_uefi_pci_enumerate(&services, one_slot, 1U, &count) ==
+          VGK_UEFI_PCI_ENUMERATE_CAPACITY,
+          "undersized inventory was not reported");
+    CHECK(count == 1U, "partial count on capacity result is incorrect");
+    CHECK(free_pool_calls == 4U,
+          "handle buffer leaked on capacity result");
+
+    count = 99U;
+    CHECK(vgk_uefi_pci_enumerate(&services, 0, 0U, &count) ==
+          VGK_UEFI_PCI_ENUMERATE_CAPACITY,
+          "zero-capacity inventory was not reported");
     CHECK(count == 0U, "zero-capacity result count is incorrect");
-    CHECK(free_pool_calls == 3U, "handle buffer leaked on zero capacity");
+    CHECK(free_pool_calls == 5U,
+          "handle buffer leaked on zero-capacity result");
 
     fail_free_pool = 1;
     count = 99U;
-    CHECK(vgk_uefi_pci_enumerate(&services, inventory, 2U, &count) == -1,
+    CHECK(vgk_uefi_pci_enumerate(&services, inventory, 2U, &count) ==
+          VGK_UEFI_PCI_ENUMERATE_FIRMWARE_ERROR,
           "FreePool failure was not propagated");
-    CHECK(free_pool_calls == 4U, "FreePool failure path was not exercised");
+    CHECK(free_pool_calls == 6U, "FreePool failure path was not exercised");
     CHECK(count == 0U && inventory[0].vendor_id == 0U,
           "firmware error exposed a partial PCI inventory");
 
     if (failures != 0U)
         return 1;
-    puts("OK: UEFI PCI identity decoding and bounded enumeration");
+    puts("OK: UEFI PCI identity decoding, bounded enumeration and completeness status");
     return 0;
 }
