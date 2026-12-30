@@ -114,8 +114,8 @@ int vgk_uefi_pci_enumerate(
                 bytes[j] = 0;
         }
         found = 0;
-    } else if (result == VGK_UEFI_PCI_ENUMERATE_OK && incomplete) {
-        /* Valid records remain available, but callers must treat them as partial. */
+    } else if (incomplete) {
+        /* Any skipped handle takes precedence over capacity: never publish partial data. */
         result = VGK_UEFI_PCI_ENUMERATE_INCOMPLETE;
     }
 
