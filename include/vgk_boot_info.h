@@ -141,7 +141,7 @@ static inline int vgk_boot_info_is_valid(const VGK_BOOT_INFO *info)
         ((info->flags & VGK_BOOT_FLAG_PCI_TRUNCATED) != 0 &&
          (info->flags & VGK_BOOT_FLAG_PCI) == 0) ||
         ((info->flags & VGK_BOOT_FLAG_PCI_INCOMPLETE) != 0 &&
-         ((info->flags & VGK_BOOT_FLAG_PCI) == 0 ||
+         ((info->flags & VGK_BOOT_FLAG_PCI) != 0 ||
           (info->flags & VGK_BOOT_FLAG_PCI_TRUNCATED) != 0)) ||
         (info->firmware_type != VGK_FIRMWARE_UEFI &&
          info->firmware_type != VGK_FIRMWARE_BIOS) ||
