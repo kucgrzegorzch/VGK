@@ -47,7 +47,6 @@ static void clear_allocator(void)
     free_range_count = 0;
     total_pages = 0;
     available_pages = 0;
-    active_allocation_count = 0;
     for (size_t i = 0; i < VGK_MEMORY_MAX_ALLOCATIONS; ++i) {
         active_allocations[i].base = 0;
         active_allocations[i].page_count = 0;
