@@ -266,6 +266,45 @@ int main(void)
         EXPECT(stats.free_pages == stats.total_pages);
     }
 
+    /*
+     * Deterministic fragmentation stress: varied page alignments, unique
+     * non-overlapping allocations, and frees in a permuted order.
+     */
+    {
+        enum { STRESS_ALLOCATIONS = 64 };
+        uint64_t addresses[STRESS_ALLOCATIONS];
+        uint64_t free_before;
+        uint64_t free_after;
+        EXPECT(vgk_memory_get_stats(&stats) == VGK_MEMORY_OK);
+        free_before = stats.free_pages;
+        for (size_t i = 0; i < STRESS_ALLOCATIONS; ++i) {
+            uint64_t alignment = UINT64_C(1) << (i % 4U);
+            addresses[i] = 0;
+            EXPECT(vgk_memory_alloc_pages(1U, alignment, &addresses[i]) ==
+                   VGK_MEMORY_OK);
+            EXPECT(addresses[i] != 0U);
+            EXPECT(((addresses[i] / PAGE) & (alignment - 1U)) == 0U);
+            for (size_t j = 0; j < i; ++j)
+                EXPECT(addresses[i] != addresses[j]);
+        }
+        EXPECT(vgk_memory_get_stats(&stats) == VGK_MEMORY_OK);
+        EXPECT(stats.free_pages == free_before - STRESS_ALLOCATIONS);
+        for (size_t i = 0; i < STRESS_ALLOCATIONS; ++i) {
+            size_t index = (i * 29U) % STRESS_ALLOCATIONS;
+            EXPECT(vgk_memory_free_pages(addresses[index], 1U) ==
+                   VGK_MEMORY_OK);
+        }
+        EXPECT(vgk_memory_get_stats(&stats) == VGK_MEMORY_OK);
+        free_after = stats.free_pages;
+        EXPECT(free_after == free_before);
+        EXPECT(stats.free_range_count == stats.managed_range_count);
+        EXPECT(vgk_memory_free_pages(addresses[0], 1U) ==
+               VGK_MEMORY_ALLOCATION_NOT_FOUND);
+        EXPECT(vgk_memory_get_stats(&stats) == VGK_MEMORY_OK);
+        EXPECT(stats.free_pages == free_before);
+        EXPECT(stats.free_range_count == stats.managed_range_count);
+    }
+
     if (failures != 0) {
         fprintf(stderr, "VGK memory allocator: %d test(s) failed\n", failures);
         return 1;
