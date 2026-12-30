@@ -232,6 +232,33 @@ int main(void)
         ++failures;
     }
 
+    info.flags = VGK_BOOT_FLAG_PCI | VGK_BOOT_FLAG_PCI_INCOMPLETE;
+    if (!vgk_boot_info_is_valid(&info)) {
+        puts("FAIL: odrzucono jawnie niekompletny inwentarz PCI");
+        ++failures;
+    }
+
+    info.flags = VGK_BOOT_FLAG_PCI_INCOMPLETE;
+    if (vgk_boot_info_is_valid(&info)) {
+        puts("FAIL: zaakceptowano niekompletny inwentarz bez flagi PCI");
+        ++failures;
+    }
+
+    info.flags = VGK_BOOT_FLAG_PCI | VGK_BOOT_FLAG_PCI_INCOMPLETE |
+                 VGK_BOOT_FLAG_PCI_TRUNCATED;
+    if (vgk_boot_info_is_valid(&info)) {
+        puts("FAIL: zaakceptowano sprzeczne flagi niekompletnosci i obciecia PCI");
+        ++failures;
+    }
+
+    info = valid_info();
+    info.flags = VGK_BOOT_FLAG_PCI;
+    info.pci_device_count = 1;
+    info.pci_device_entry_size = sizeof(VGK_PCI_DEVICE);
+    info.pci_devices[0].vendor_id = UINT16_C(0x1234);
+    info.pci_devices[0].device_id = UINT16_C(0x5678);
+    info.pci_devices[0].device = 2;
+    info.pci_devices[0].function = 0;
     info.pci_devices[0].device = 32;
     if (vgk_boot_info_is_valid(&info)) {
         puts("FAIL: zaakceptowano niepoprawny numer urzadzenia PCI");
