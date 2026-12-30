@@ -78,7 +78,7 @@ int main(void)
     EXPECT(stats.free_pages == 33U);
     EXPECT(stats.managed_range_count == 3U);
     EXPECT(vgk_memory_free_pages(UINT64_C(0x161000), 1U) ==
-           VGK_MEMORY_OUT_OF_RANGE);
+           VGK_MEMORY_ALLOCATION_NOT_FOUND);
 
     /* Kernel pages stay reserved even if firmware labels them usable. */
     EXPECT(vgk_memory_alloc_pages(1U, 1U, &first_allocation) ==
@@ -106,8 +106,18 @@ int main(void)
     EXPECT(stats.free_pages == 33U);
     EXPECT(stats.free_range_count == 3U);
 
+    EXPECT(vgk_memory_free_pages(first_allocation, 1U) ==
+           VGK_MEMORY_ALLOCATION_NOT_FOUND);
+    EXPECT(vgk_memory_free_pages(first_allocation + PAGE, 1U) ==
+           VGK_MEMORY_ALLOCATION_NOT_FOUND);
+    EXPECT(vgk_memory_free_pages(first_allocation, 3U) ==
+           VGK_MEMORY_ALLOCATION_NOT_FOUND);
+    EXPECT(vgk_memory_free_pages(UINT64_C(0x200000), 1U) ==
+           VGK_MEMORY_ALLOCATION_NOT_FOUND);
+    EXPECT(vgk_memory_get_stats(&stats) == VGK_MEMORY_OK);
+    EXPECT(stats.free_pages == 33U);
     EXPECT(vgk_memory_free_pages(second_allocation, 3U) ==
-           VGK_MEMORY_DOUBLE_FREE);
+           VGK_MEMORY_ALLOCATION_NOT_FOUND);
     EXPECT(vgk_memory_free_pages(UINT64_C(0x200000), 1U) ==
            VGK_MEMORY_OUT_OF_RANGE);
     EXPECT(vgk_memory_free_pages(UINT64_C(0x101000), 20U) ==
@@ -206,6 +216,52 @@ int main(void)
     EXPECT(vgk_memory_get_stats(&stats) == VGK_MEMORY_OK);
     EXPECT(stats.free_pages == stats.total_pages);
     EXPECT(stats.free_range_count == stats.managed_range_count);
+
+    /*
+     * Fill the bounded active-allocation ledger. The physical map is expanded
+     * to provide more than 128 allocatable pages, so ledger exhaustion rather
+     * than physical-memory exhaustion is the expected failure.
+     */
+    memory_map[1].length = UINT64_C(0x101000);
+    memory_map[2].base = UINT64_C(0x202000);
+    memory_map[2].length = UINT64_C(0x40000);
+    memory_map[3].base = UINT64_C(0x242000);
+    memory_map[3].length = UINT64_C(0x13000);
+    boot_info.page_table_pool_base = UINT64_C(0x202000);
+    boot_info.page_table_pool_pages = VGK_BOOT_PAGE_TABLE_POOL_INITIAL_PAGES;
+    boot_info.kernel_physical_base = UINT64_C(0x161000);
+    boot_info.kernel_size = PAGE;
+    boot_info.kernel_entry = UINT64_C(0x161000);
+    boot_info.kernel_segments[0].physical_base = UINT64_C(0x161000);
+    boot_info.kernel_segments[0].memory_size = PAGE;
+    EXPECT(vgk_memory_init(&boot_info) == VGK_MEMORY_OK);
+    {
+        uint64_t allocations[VGK_MEMORY_MAX_ALLOCATIONS];
+        uint64_t rejected = UINT64_MAX;
+        for (size_t i = 0; i < VGK_MEMORY_MAX_ALLOCATIONS; ++i) {
+            allocations[i] = 0;
+            EXPECT(vgk_memory_alloc_pages(1U, 1U, &allocations[i]) ==
+                   VGK_MEMORY_OK);
+            EXPECT(allocations[i] != 0U);
+        }
+        EXPECT(vgk_memory_get_stats(&stats) == VGK_MEMORY_OK);
+        {
+            uint64_t free_before = stats.free_pages;
+            EXPECT(vgk_memory_alloc_pages(1U, 1U, &rejected) ==
+                   VGK_MEMORY_ALLOCATION_CAPACITY);
+            EXPECT(rejected == 0U);
+            EXPECT(vgk_memory_get_stats(&stats) == VGK_MEMORY_OK);
+            EXPECT(stats.free_pages == free_before);
+        }
+        EXPECT(vgk_memory_free_pages(allocations[0], 1U) == VGK_MEMORY_OK);
+        EXPECT(vgk_memory_alloc_pages(1U, 1U, &rejected) == VGK_MEMORY_OK);
+        EXPECT(rejected == allocations[0]);
+        for (size_t i = 1; i < VGK_MEMORY_MAX_ALLOCATIONS; ++i)
+            EXPECT(vgk_memory_free_pages(allocations[i], 1U) == VGK_MEMORY_OK);
+        EXPECT(vgk_memory_free_pages(rejected, 1U) == VGK_MEMORY_OK);
+        EXPECT(vgk_memory_get_stats(&stats) == VGK_MEMORY_OK);
+        EXPECT(stats.free_pages == stats.total_pages);
+    }
 
     if (failures != 0) {
         fprintf(stderr, "VGK memory allocator: %d test(s) failed\n", failures);
