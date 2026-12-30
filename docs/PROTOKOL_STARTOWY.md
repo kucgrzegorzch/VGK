@@ -1,4 +1,4 @@
-# Protokół startowy VGK – wersja 4
+# Protokół startowy VGK – wersja 5
 
 ## Cel
 
@@ -9,7 +9,7 @@ Definicje znajdują się w `include/vgk_boot_info.h`.
 ## Zasady zgodności
 
 - Sygnatura: `VGK_BOOT_INFO_MAGIC`.
-- Wersja: `VGK_BOOT_INFO_VERSION = 4`.
+- Wersja: `VGK_BOOT_INFO_VERSION = 5`.
 - Adresy i rozmiary mają stałe pola 64-bitowe.
 - Rozmiar struktury jest przekazywany w polu `structure_size`.
 - Nieznane flagi oraz niezerowe pola zarezerwowane powodują odrzucenie danych.
