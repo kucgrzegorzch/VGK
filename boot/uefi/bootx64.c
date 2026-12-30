@@ -692,9 +692,14 @@ static EFI_STATUS start_verified_kernel(
                 boot_info.flags |= VGK_BOOT_FLAG_PCI_TRUNCATED;
         } else if (pci_status == VGK_UEFI_PCI_ENUMERATE_INCOMPLETE) {
             /*
-             * The enumerator may retain valid records internally, but the
-             * protocol must not publish a partial inventory as a device list.
+             * The enumerator may have written valid records before a later
+             * handle failed. Clear every slot so no partial list survives in
+             * the boot protocol, whose unused PCI entries must remain zero.
              */
+            for (size_t i = 0; i < sizeof(boot_info.pci_devices); ++i)
+                ((uint8_t *)boot_info.pci_devices)[i] = 0;
+            boot_info.pci_device_count = 0;
+            boot_info.pci_device_entry_size = 0;
             boot_info.flags |= VGK_BOOT_FLAG_PCI_INCOMPLETE;
         }
         /* PCI inventory is diagnostic; failure must not block kernel boot. */
