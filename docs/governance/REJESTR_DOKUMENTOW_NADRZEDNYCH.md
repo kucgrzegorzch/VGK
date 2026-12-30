@@ -1,0 +1,44 @@
+# Rejestr dokumentów nadrzędnych i zasad pracy VGK
+
+**Cel:** jedno stałe miejsce wskazujące dokumenty rządzące projektem VGK. Przed każdą pracą techniczną należy zacząć od tego rejestru, zamiast ponownie szukać dokumentów po repozytorium i historii rozmów.
+
+## 1. Dokument nadrzędny — stan odzyskiwania pełnej treści
+
+**Tytuł:** „Główne założenia systemowe VGK”  
+**Docelowa ścieżka kanoniczna:** `docs/GLÓWNE_ZAŁOŻENIA_SYSTEMOWE.md`
+
+Ważne: plik pod powyższą ścieżką, obecnie znajdujący się na branchu `design/main-system-principles` w PR #80, **nie jest pełną, rozbudowaną wersją dokumentu**. Jest to wstępna propozycja z 22 listopada 2026 r., obejmująca 5 sekcji i 10 ogólnych zasad (49 linii; blob SHA `a7d3d048c31e2e524bba92504261bf2e8e9466f9`). Nie wolno przedstawiać jej jako kompletnego wykazu zatwierdzonych wymagań.
+
+Historia wcześniejszych rozmów potwierdza, że:
+- punkty 1–59 były wcześniej uzgodnione;
+- punkty 60–61 zostały zatwierdzone;
+- dokument pozostawał rozwijany, a kolejne wymagania były zatwierdzane w rozmowach;
+- późniejsze wymagania mają numerację `2.xxx` i były zatwierdzane pakietami.
+
+**Pełny, wierny tekst tej rozbudowanej listy nie został dotąd odnaleziony w repozytorium.** Nie wolno odtwarzać go z samych skrótów pamięci, dopowiadać brakujących punktów ani zastępować go dokumentem wymagań użytkowych. Do czasu odzyskania pełnej treści dokument nadrzędny ma status: *wymaga odtworzenia i weryfikacji przed uznaniem pliku kanonicznego za kompletny*.
+
+Po odzyskaniu pełnego tekstu należy umieścić go pod docelową ścieżką kanoniczną, zachowując historię i sprawdzając zgodność z dotychczasową propozycją. Wszelkie kopie lub skróty muszą wskazywać tę samą wersję i nie mogą być niezależnymi, rozbieżnymi źródłami prawdy.
+
+## 2. Dokumenty powiązane — nie są zamiennikami dokumentu nadrzędnego
+
+| Dokument | Lokalizacja / stan | Rola |
+|---|---|---|
+| Wstępna propozycja 10 zasad | `docs/GLÓWNE_ZAŁOŻENIA_SYSTEMOWE.md`, branch `design/main-system-principles`, PR #80 (Draft, niescalony) | Wstępny szkic; nie zawiera pełnej listy 1–59, 60–61 ani późniejszych `2.xxx`. |
+| Wymagania użytkowe VGK | `docs/WYMAGANIA_UZYTKOWE_VGK.md`, branch `feature/vgk-product-foundation` | Wymagania funkcjonalne i użytkowe systemu; nie jest dokumentem nadrzędnym. |
+| Polityka nadrzędności | `docs/governance/foundational-assumptions-update-policy.md`, branch `governance/foundational-assumptions-update-policy`, PR #89 (Draft, niescalony) | Określa obowiązkową kontrolę zgodności, dwa zatwierdzenia i zasady odmowy; nie zawiera pełnego wykazu założeń. |
+
+## 3. Obowiązkowa procedura przed pracą nad VGK
+
+1. Odczytać ten rejestr.
+2. Odczytać pełny dokument „Główne założenia systemowe VGK” z docelowej ścieżki kanonicznej i sprawdzić, czy jest to zweryfikowana, kompletna wersja, a nie wstępny szkic.
+3. Odczytać politykę nadrzędności i zastosować ją do zakresu zmiany.
+4. Sprawdzić zmianę względem wszystkich mających zastosowanie punktów pełnego dokumentu; odnotować numery punktów i uzasadnienie zgodności.
+5. Jeżeli pełna treść dokumentu nie jest dostępna albo jej kompletność jest niepewna, **nie deklarować pełnej zgodności**. Wstrzymać decyzję wymagającą takiej deklaracji i najpierw odzyskać/zweryfikować treść.
+6. Prowadzić prace na osobnym branchu i w PR. Nie scalać PR ani nie zmieniać `main` bez wyraźnej zgody właściciela projektu.
+7. W opisie PR wskazywać użyte wersje dokumentów i numery sprawdzonych punktów.
+
+## 4. Reguła utrzymania rejestru
+
+Każde dodanie, przeniesienie lub zastąpienie dokumentu nadrzędnego wymaga aktualizacji tego rejestru i odnośnika w głównym `README.md`. Nie tworzyć kolejnych kopii pełnego dokumentu w różnych katalogach. Jedna wersja kanoniczna, a pozostałe miejsca mają zawierać wyłącznie odnośniki do niej.
+
+**Stan na 30 grudnia 2026 r.:** rejestr jest przygotowany jako trwały punkt wejścia. Pełny tekst rozbudowanych założeń pozostaje do odzyskania z historii wcześniejszych rozmów; obecny plik w PR #80 nie jest uznany za pełną wersję.
