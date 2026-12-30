@@ -1141,6 +1141,66 @@ To są jednak wyłącznie tablice przygotowane w pamięci. Kod jawnie stwierdza,
 
 **Decyzja audytowa:** aktualne kontrole PTE i aliasów są użyteczne i konserwatywne, lecz nie zapewniają kompletnej polityki typów pamięci dla wszystkich obiektów. Przed aktywacją własnych tablic VGK powinien powiązać zakresy z mapą firmware i zatwierdzoną polityką PAT/MTRR, szczególnie dla framebufferu oraz MMIO. Nie zmieniono kodu, ABI, testów ani zachowania startowego.
 
+## 9.29 Kontrola spójności mapy firmware, rezerwacji i zakresów używanych przez jądro
+
+**Zakres kontroli:** `boot/uefi/uefi_memory_map.c`, `boot/uefi/bootx64.c`, `include/vgk_boot_info.h`, `src/memory.c`, `src/kernel_native.c`, `src/paging_ranges.c`, `src/paging_requirements.c`, `src/paging_preflight.c`, `tests/test_memory.c`, `tests/test_boot_info.c`, `tests/test_paging_ranges.c` i `tests/test_paging_preflight.c`. Kontrola statyczna kodu i testów istniejących w branchu audytowym. Nie zmieniono kodu, ABI, testów ani zachowania startowego.
+
+### 1. Normalizacja i wiarygodność mapy firmware
+
+- Normalizator UEFI kopiuje znany prefiks każdego deskryptora, akceptuje większy krok deskryptora, sprawdza wersję, wyrównanie, liczbę stron, przepełnienia i limit fizycznego adresowania CPU.
+- Wpisy sortuje według adresu fizycznego i odrzuca nakładające się deskryptory. Nie scala wpisów o sąsiednich granicach.
+- EfiConventionalMemory staje się VGK_MEMORY_USABLE; obszary loadera/Boot Services stają się VGK_MEMORY_BOOTLOADER; runtime firmware, ACPI, MMIO, unusable i nieznane typy nie są traktowane jako zwykły RAM. Nieznane typy są konserwatywnie normalizowane jako RESERVED.
+- Oryginalne atrybuty UEFI są kopiowane do pola `attributes`, ale późniejszy alokator RAM korzysta przede wszystkim z `type`, a nie z pełnej semantyki atrybutów.
+- Normalizator nie dowodzi, że każdy zakres wskazany osobno przez protokół startowy (jądro, framebuffer, boot info, RSDP) jest poprawnie pokryty przez deskryptory o oczekiwanym typie. To wymaga dalszej kontroli zakresów.
+
+### 2. Rezerwacje w alokatorze pamięci jądra
+
+`vgk_memory_init()`:
+- ponownie waliduje strukturę startową, liczbę i układ wpisów mapy, wyrównanie, długości, przepełnienia, kolejność i brak nakładania wpisów;
+- wymaga, aby cała pula tablic stron mieściła się w jednym lub kilku ciągłych deskryptorach oznaczonych VGK_MEMORY_BOOTLOADER; przejście przez sąsiadujące deskryptory loadera jest dopuszczane, ale luka albo inny typ odrzuca pulę;
+- buduje listę wyłączeń z zakresów: struktury VGK_BOOT_INFO, mapy pamięci, puli tablic stron, wszystkich segmentów jądra, framebufferu (jeśli obecny) i dwóch stron obejmujących RSDP ACPI (jeśli obecny);
+- zaokrągla wyłączenia do granic stron, sortuje je i odejmuje od wpisów USABLE; tylko pozostałe fragmenty RAM stają się zarządzane i dostępne dla alokatora;
+- ignoruje obszary poniżej minimalnego adresu alokowalnego.
+
+To jest istotna ochrona przed ponownym przydzieleniem kluczowych zakresów jako RAM. Nie jest jednak pełnym dowodem, że każdy z tych obiektów leży w deskryptorze firmware o właściwym typie. W szczególności nie wykazano tutaj osobnego wymogu, by każdy segment jądra lub obszar VGK_BOOT_INFO/mapy znajdował się w deskryptorze loadera, ani by cały framebuffer pokrywał deskryptor MMIO lub inny jawnie zatwierdzony typ urządzenia.
+
+### 3. Kontrola przecięć i spójności obiektów
+
+- Walidator `vgk_boot_info_is_valid()` sprawdza przepełnienia podstawowych zakresów, zakres puli oraz jej przecięcia z obszarem jądra, mapą pamięci i strukturą boot info.
+- Segmenty ELF muszą mieścić się w obwiedni jądra, nie mogą nachodzić na siebie po zaokrągleniu do stron, a punkt wejścia musi leżeć w segmencie wykonywalnym. Kombinacja WRITE+EXEC jest odrzucana.
+- Walidator sprawdza przecięcie puli z framebufferem, ale nie realizuje pełnej macierzy przecięć wszystkich par: framebuffer–kernel, framebuffer–mapa, framebuffer–boot info, ACPI–inne obiekty i wszystkie kombinacje segmentów z pozostałymi obiektami.
+- Alokator RAM tworzy wyłączenia i odejmuje je od USABLE, ale samo wyłączenie nie jest walidacją kolizji między obiektami. Dwa zarezerwowane obiekty mogą nadal współdzielić stronę lub zakres, jeśli nie odrzuci ich wcześniejszy walidator lub późniejszy builder mapowań.
+- Builder zakresów tablic stron zaokrągla obiekty do stron 4 KiB i przekazuje je do kalkulatora pojemności. Kalkulator weryfikuje niepuste zakresy, przepełnienia, kanoniczność i oblicza sumę prefiksów tablic. Nie jest walidatorem własności ani typu pamięci zakresów i nie odrzuca samodzielnie wszystkich nakładających się zakresów obiektów.
+- Builder PTE ma dodatkowe kontrole konfliktów wpisów i aliasów fizycznych. Jest to późniejsza linia ochrony, ale nie zastępuje walidacji kontraktu boot info i mapy firmware.
+
+### 4. Szczególne przypadki
+
+- **Pula tablic stron:** ma najmocniejszy kontrakt własności — musi być w całości pokryta pamięcią loadera, być wyrównana i mieć dozwolony rozmiar. Kernel sprawdza również, że jej zawartość jest wyzerowana. Test pamięci obejmuje pulę 672 stron oraz przypadek wyjścia o jedną stronę poza deskryptor loadera.
+- **Segmenty jądra:** są rezerwowane w alokatorze i sprawdzane pod kątem granic/kolizji między segmentami. Brakuje analogicznego do puli testu, który wiązałby każdy segment z oczekiwanym typem deskryptora firmware.
+- **Framebuffer:** jest wyłączany z alokatora RAM i walidowany pod kątem wymiarów, stride, formatu, rozmiaru oraz przepełnień. W sprawdzonym kontrakcie nie ma pełnego dowodu pokrycia całego zakresu framebufferu przez deskryptory MMIO lub zatwierdzony zakres GOP.
+- **ACPI/RSDP:** dwie strony wokół RSDP są wyłączane z alokatora. Parser ACPI dodatkowo sprawdza fizyczne zakresy tabel względem mapy i waliduje ich zawartość. Nie oznacza to, że każda tabela ACPI jest mapowana jako obiekt w nieaktywnych tablicach; szczegół ten opisano w sekcji 9.27.
+- **Mapa pamięci i VGK_BOOT_INFO:** ich zakresy są wyłączane z alokatora, lecz ich poprawność adresowa nie stanowi dowodu, że firmware przydzieliło je w oczekiwanym typie. Kod zakłada możliwość odczytu przekazanych adresów w aktywnym mapowaniu firmware.
+
+### 5. Pokrycie testami
+
+- `tests/test_memory.c` sprawdza mapę posortowaną i nakładającą się, rezerwacje jądra, boot info, mapy, puli, framebufferu i RSDP, alokacje, zwalnianie oraz przypadek dynamicznej puli 672 stron. Sprawdza również odrzucenie puli wykraczającej o stronę poza obszar loader memory.
+- `tests/test_boot_info.c` sprawdza m.in. kolizje puli z wybranymi obiektami, zakresy segmentów ELF, W^X, pola zarezerwowane i wybrane przypadki overflow. Nie obejmuje pełnej macierzy wszystkich przecięć obiektów.
+- `tests/test_paging_ranges.c` i `tests/test_paging_preflight.c` sprawdzają zakresy mapowań, zaokrąglenia, limity, kanoniczność i wymagania puli. Nie weryfikują semantycznego pokrycia tych zakresów przez deskryptory UEFI.
+- Testy normalizatora mapy sprawdzają deskryptory, typy, nakładanie, overflow, wyrównanie i limit fizyczny. Nie są testem pełnej zgodności każdego obiektu boot info z mapą firmware.
+- Nie znaleziono jednego testu integracyjnego, który tworzy kompletną mapę firmware z celowo błędnie sklasyfikowanymi/kolizyjnymi zakresami wszystkich obiektów, a następnie dowodzi, że lądownik i jądro odrzucają każdy niedozwolony przypadek.
+
+### 6. Wnioski audytowe
+
+1. Normalizacja mapy jest konserwatywna: nieznane typy nie trafiają do RAM, a nakładające się deskryptory są odrzucane.
+2. Alokator poprawnie wyłącza kluczowe zakresy z pamięci dostępnej dla alokacji; kontrakt puli tablic stron jest szczególnie mocny.
+3. Nie ma jeszcze pełnego dowodu zgodności wszystkich obiektów startowych z typami i granicami deskryptorów firmware.
+4. Walidator boot info nie sprawdza wszystkich możliwych przecięć między obiektami. Należy zdefiniować, które przecięcia są bezwzględnie niedozwolone, które mogą współdzielić stronę, a które wymagają identycznych praw i typu cache.
+5. Należy rozważyć wspólny walidator zakresów fizycznych oparty na znormalizowanej mapie, który dla każdego obiektu określi dozwolony typ/atrybut deskryptora i sprawdzi pokrycie całego zakresu bez luk.
+6. Zalecane testy: segment jądra poza mapą loadera, framebuffer poza dozwolonym zakresem urządzenia, boot info/mapa w obszarze nieoczekiwanym, każda para zakresów obiektów, granice stron, sąsiadujące deskryptory o różnych typach oraz zakres obejmujący lukę.
+7. Brak takiego pełnego testu nie dowodzi błędu działania. Oznacza, że kontrakt zakresów i typów pamięci nie został jeszcze udowodniony dla wszystkich kombinacji i platform.
+
+**Decyzja audytowa:** rezerwacje alokatora chronią przed ponownym użyciem kluczowych obszarów jako RAM, a pula tablic stron ma dodatkową kontrolę pokrycia pamięcią loadera. Nie istnieje jednak pełna walidacja pokrycia i typu wszystkich obiektów startowych ani pełna macierz ich przecięć. Przed aktywacją własnych tablic stron należy uzupełnić wspólny kontrakt zakresów fizycznych i testy negatywne obejmujące całą listę obiektów. Nie zmieniono kodu, ABI, testów ani zachowania startowego.
+
 ## 10. Wnioski i kolejność prac
 
 1. Zachować obecny skaner PCI jako ograniczoną inwentaryzację tylko do odczytu.
