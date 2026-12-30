@@ -1076,11 +1076,11 @@ void vgk_kernel_main(const VGK_BOOT_INFO *boot_info)
         serial_write("VGK: otrzymano inwentarz urzadzen PCI z UEFI.\r\n");
         if ((boot_info->flags & VGK_BOOT_FLAG_PCI_TRUNCATED) != 0)
             serial_write("VGK: lista PCI zostala ograniczona do maksymalnej liczby wpisow.\r\n");
-        if ((boot_info->flags & VGK_BOOT_FLAG_PCI_INCOMPLETE) != 0)
-            serial_write("VGK: UWAGA: inwentarz PCI jest niekompletny; niektore uchwyty firmware nie zostaly odczytane.\r\n");
     } else {
-        serial_write("VGK: firmware nie udostepnilo inwentarza PCI.\r\n");
+        serial_write("VGK: firmware nie udostepnilo kompletnego inwentarza PCI.\r\n");
     }
+    if ((boot_info->flags & VGK_BOOT_FLAG_PCI_INCOMPLETE) != 0)
+        serial_write("VGK: UWAGA: enumeracja PCI byla niekompletna; czesciowa lista zostala celowo odrzucona.\r\n");
 
     if ((boot_info->flags & VGK_BOOT_FLAG_FRAMEBUFFER) != 0) {
         serial_write("VGK: przekazano zweryfikowany framebuffer GOP.\r\n");
