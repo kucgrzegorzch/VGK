@@ -9,6 +9,12 @@
 
 Ważne: plik pod powyższą ścieżką, obecnie znajdujący się na branchu `design/main-system-principles` w PR #80, **nie jest pełną, rozbudowaną wersją dokumentu**. Jest to wstępna propozycja z 22 listopada 2026 r., obejmująca 5 sekcji i 10 ogólnych zasad (49 linii; blob SHA `a7d3d048c31e2e524bba92504261bf2e8e9466f9`). Nie wolno przedstawiać jej jako kompletnego wykazu zatwierdzonych wymagań.
 
+### Wynik pełnego przeglądu repozytorium — 30 grudnia 2026 r.
+
+Przejrzano drzewa plików wszystkich 100 gałęzi repozytorium VGK oraz wykaz 100 pull requestów. Przeszukano również indeks kodu i zgłoszenia repozytorium pod kątem nazwy dokumentu, wariantów tytułu, identyfikatora `VGK-CHARTER.md`, charakterystycznych zapisów i adresu strony. Nie odnaleziono pełnego oryginału ani alternatywnej kompletnej kopii. Plik `docs/GLÓWNE_ZAŁOŻENIA_SYSTEMOWE.md` występuje jako 10-punktowy szkic wyłącznie w gałęzi PR #80.
+
+Wobec braku oryginału przygotowano na gałęzi `docs/governance-document-registry` roboczy plik `docs/GLÓWNE_ZAŁOŻENIA_SYSTEMOWE.md`. Jest to **wersja odtworzona i niekompletna**, zawierająca wyłącznie potwierdzone informacje oraz jawny wykaz luk. Nie jest oryginałem, nie zamyka odzyskiwania i nie może być uznana za kompletny dokument nadrzędny. Zapisano ją w PR #103; PR pozostaje Draft i niescalony.
+
 ### Potwierdzone decyzje dotyczące pierwotnych punktów
 
 - 23 listopada 2026 r. użytkownik ustanowił dokument jako **tylko do odczytu**: aktualizacja nie może zmieniać żadnego punktu; wszystkie aktualizacje systemu muszą być podporządkowane tym założeniom. Bez zgodności użytkownik nie podpisze zmiany, a asystent nie powinien jej rekomendować.
@@ -53,7 +59,7 @@ Po odzyskaniu pełnego tekstu należy umieścić go pod docelową ścieżką kan
 
 Każde dodanie, przeniesienie lub zastąpienie dokumentu nadrzędnego wymaga aktualizacji tego rejestru i odnośnika w głównym `README.md`. Nie tworzyć kolejnych kopii pełnego dokumentu w różnych katalogach. Jedna wersja kanoniczna, a pozostałe miejsca mają zawierać wyłącznie odnośniki do niej.
 
-**Stan na 30 grudnia 2026 r.:** rejestr jest przygotowany jako trwały punkt wejścia. Pełny tekst rozbudowanych założeń pozostaje do odzyskania z historii wcześniejszych rozmów; obecny plik w PR #80 nie jest uznany za pełną wersję.
+**Stan na 30 grudnia 2026 r.:** pełny oryginał nie został odzyskany mimo przeglądu 100 gałęzi repozytorium. W PR #103 znajduje się robocza, niekompletna wersja odtworzona; nie jest ona uznana za pełny dokument.
 
 ## 5. Odrębny rejestr pakietów wymagań VGK — nie utożsamiać z założeniami nadrzędnymi
 
