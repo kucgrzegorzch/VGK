@@ -546,3 +546,38 @@ Walidacja jest wykonywana w ładowaczu przed `ExitBootServices` i ponownie na we
 **Wniosek:** ścieżka od podpisanego wykazu do wejścia w jądro ma kilka niezależnych kontroli: podpis i skrót pliku, walidację ELF, ponowną walidację planu, dokładny przydział stron, kontrolę protokołu startowego oraz własny stos jądra. Jest to mocny fundament etapu rozruchu, ale nie zastępuje walidacji mapy pamięci, testów na sprzęcie ani późniejszego egzekwowania izolacji i uprawnień.
 
 **Zakres tej tury:** statyczna inspekcja `boot/uefi/bootx64.c`, `boot/uefi/elf_loader.c`, `boot/uefi/elf_loader.h`, `boot/uefi/uefi_elf_allocator.c`, `boot/entry_native.S`, `boot/uefi/uefi_kernel_entry.S`, `include/vgk_boot_info.h`, `src/kernel_native.c`, `src/paging.c` oraz odpowiednich testów ELF, alokatora i integracji manifestu. Nie zmieniano kodu ani testów, nie uruchamiano testów/CI i nie wykonywano prób na sprzęcie.
+
+
+## 18. Mapa pamięci UEFI i ochrona obszarów zajętych
+
+### 18.1. Normalizacja mapy firmware
+
+`vgk_uefi_normalize_memory_map()` kopiuje z każdego deskryptora tylko zdefiniowany prefiks, dopuszczając większy krok deskryptora na przyszłe rozszerzenia UEFI. Sprawdza wersję deskryptora, rozmiar i wyrównanie kroku, podzielność bufora, pojemność wyjściową, wyrównanie adresu fizycznego do 4 KiB, niezerową liczbę stron, przepełnienia oraz limit wynikający z szerokości adresu fizycznego CPU. Następnie sortuje wpisy i odrzuca nakładające się zakresy.
+
+Typy UEFI są mapowane zachowawczo: ConventionalMemory staje się USABLE; Loader i BootServices — BOOTLOADER; RuntimeServices — FIRMWARE; ACPI reclaim/NVS zachowują osobne typy; MMIO pozostaje MMIO; UnusableMemory staje się BAD; typy nieznane, PersistentMemory, UnacceptedMemory i przestrzeń portów I/O pozostają RESERVED. Nieznany typ nie trafia więc do listy wolnej pamięci.
+
+### 18.2. Ostateczna mapa i ExitBootServices
+
+Ładowacz używa stałych buforów na surową i znormalizowaną mapę oraz na protokół startowy. Bufory te są częścią obrazu ładowacza i nie wymagają alokacji podczas pobierania końcowej mapy. Po zamknięciu woluminu, przygotowaniu segmentów jądra, framebuffer, RSDP, inwentarza PCI i puli stron pobiera mapę firmware, normalizuje ją i waliduje protokół.
+
+Jeżeli wstępna analiza wymaga większej puli tablic stron, ładowacz powiększa pulę, a następnie pobiera mapę ponownie, ponieważ AllocatePages/FreePages zmieniają mapę firmware. Do `ExitBootServices()` przekazuje klucz z ostatniego `GetMemoryMap()`. Po nieudanym `ExitBootServices()` akceptuje wyłącznie `EFI_INVALID_PARAMETER` jako powód ponowienia; nie zwalnia już stron, nie zamyka protokołów ani nie wywołuje operacji diagnostycznych. Po sukcesie przekazuje sterowanie jądru.
+
+### 18.3. Ochrona obszarów zajętych w alokatorze jądra
+
+`vgk_memory_init()` sprawdza poprawność protokołu, liczbę wpisów, wyrównanie i brak nakładania wpisów mapy. Dodatkowo wymaga, aby cała pula tablic stron mieściła się w obszarze oznaczonym BOOTLOADER. Następnie buduje listę wyłączeń obejmującą strukturę `VGK_BOOT_INFO`, bufor mapy, całą pulę stron, każdy segment jądra, framebuffer i dwie strony zawierające RSDP. Zakresy są sortowane i odejmowane od obszarów USABLE; alokator nie przydziela stron z wyłączonych fragmentów nawet wtedy, gdy firmware omyłkowo oznaczył je jako USABLE.
+
+Test `tests/test_memory.c` sprawdza m.in. pomijanie niskiej pamięci, nakładanie wpisów, nieprawidłowy typ zakresu puli, rezerwację segmentu jądra mimo oznaczenia USABLE, RSDP na granicy stron, pełną pulę stron 672 stron, odrzucenie puli wykraczającej poza deskryptor BOOTLOADER, limity 128 aktywnych alokacji, wyrównanie, fragmentację, scalanie zwolnionych zakresów i odmowę nieprawidłowego zwolnienia.
+
+### 18.4. Ograniczenia i ryzyka pozostałe
+
+- Alokator jest jawnie przeznaczony dla wczesnego, jednordzeniowego etapu startu. Nie ma synchronizacji dla równoległych przydziałów; nie wolno uznać go za gotowy alokator wielordzeniowy/SMP.
+- Rejestr pozwala na maksymalnie 128 jednocześnie aktywnych bloków, a tablice zakresów mają stałą pojemność. Wyczerpanie limitów kończy się błędem, a nie dynamicznym powiększeniem struktur.
+- ACPI reclaim oraz pamięć BootServices pozostają poza listą USABLE. To zachowawcze i bezpieczne, ale oznacza, że część pamięci może pozostać niewykorzystana; brak jeszcze ogólnej, kontrolowanej procedury odzyskiwania tych obszarów po potwierdzeniu, że nie są już potrzebne.
+- Rezerwacja RSDP obejmuje dwie strony. Pozostałe tabele ACPI nie są tu ręcznie rezerwowane przez alokator, ale ich typy ACPI_RECLAIM/NVS z mapy firmware nie są traktowane jako USABLE. Nie wolno zmieniać tej klasyfikacji bez osobnego audytu czasu życia tabel.
+- Normalizator odrzuca nakładanie i błędne zakresy, ale nie może niezależnie potwierdzić prawdziwości mapy dostarczonej przez firmware. Złośliwe lub wadliwe firmware może zgłosić spójny, lecz fałszywy obraz pamięci.
+- Stały bufor mapy ma skończoną pojemność. Przekroczenie pojemności prowadzi do przerwania rozruchu, co jest bezpieczniejszym zachowaniem niż przyjęcie niepełnej mapy, ale może ograniczać zgodność z firmware generującym wyjątkowo dużo deskryptorów.
+- Jądro inicjalizuje alokator i wykonuje próbny przydział/zwolnienie, lecz w badanym przebiegu nadal celowo nie przełącza CR3 i nie aktywuje przygotowanych nowych tablic stron. Ochrona wynikająca z nowych mapowań nie jest więc jeszcze aktywną granicą bezpieczeństwa.
+
+**Wniosek:** wczesny alokator ma dobre zabezpieczenia przed ponownym użyciem znanych obszarów zajętych i nieznanych typów pamięci. Mapę firmware pobiera ponownie po zmianach alokacji i przekazuje do jądra po udanym ExitBootServices. Nadal jest to wczesny, jednordzeniowy alokator z ograniczonymi zasobami, bez odzyskiwania ACPI/BootServices i bez aktywowania nowych tablic stron. Nie jest gotowym, wielordzeniowym menedżerem pamięci dla pełnego systemu.
+
+**Zakres tej tury:** statyczna inspekcja `boot/uefi/uefi_memory_map.c`, `boot/uefi/bootx64.c`, `src/memory.c`, `include/vgk_memory.h`, `include/vgk_boot_info.h`, `src/kernel_native.c`, `tests/test_uefi_memory_map.c` i `tests/test_memory.c`. Testów ani CI nie uruchamiano; nie zmieniano kodu i nie wykonywano prób na sprzęcie.
