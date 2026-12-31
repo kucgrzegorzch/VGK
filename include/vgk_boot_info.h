@@ -30,10 +30,12 @@
 #define VGK_BOOT_FLAG_ACPI        UINT64_C(0x0000000000000002)
 #define VGK_BOOT_FLAG_PCI         UINT64_C(0x0000000000000004)
 #define VGK_BOOT_FLAG_PCI_TRUNCATED UINT64_C(0x0000000000000008)
+#define VGK_BOOT_FLAG_PCI_INCOMPLETE UINT64_C(0x0000000000000010)
 #define VGK_BOOT_MAX_PCI_DEVICES 128U
 #define VGK_BOOT_KNOWN_FLAGS \
     (VGK_BOOT_FLAG_FRAMEBUFFER | VGK_BOOT_FLAG_ACPI | \
-     VGK_BOOT_FLAG_PCI | VGK_BOOT_FLAG_PCI_TRUNCATED)
+     VGK_BOOT_FLAG_PCI | VGK_BOOT_FLAG_PCI_TRUNCATED | \
+     VGK_BOOT_FLAG_PCI_INCOMPLETE)
 
 typedef enum {
     VGK_FIRMWARE_UEFI = 1,
@@ -138,6 +140,9 @@ static inline int vgk_boot_info_is_valid(const VGK_BOOT_INFO *info)
         (info->flags & ~VGK_BOOT_KNOWN_FLAGS) != 0 ||
         ((info->flags & VGK_BOOT_FLAG_PCI_TRUNCATED) != 0 &&
          (info->flags & VGK_BOOT_FLAG_PCI) == 0) ||
+        ((info->flags & VGK_BOOT_FLAG_PCI_INCOMPLETE) != 0 &&
+         ((info->flags & VGK_BOOT_FLAG_PCI) != 0 ||
+          (info->flags & VGK_BOOT_FLAG_PCI_TRUNCATED) != 0)) ||
         (info->firmware_type != VGK_FIRMWARE_UEFI &&
          info->firmware_type != VGK_FIRMWARE_BIOS) ||
         info->reserved0 != 0 || info->reserved1 != 0 ||

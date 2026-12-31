@@ -683,12 +683,24 @@ static EFI_STATUS start_verified_kernel(
         int pci_status = vgk_uefi_pci_enumerate(
             services, boot_info.pci_devices,
             VGK_BOOT_MAX_PCI_DEVICES, &pci_device_count);
-        if (pci_status == 0 || pci_status == -2) {
+        if (pci_status == VGK_UEFI_PCI_ENUMERATE_OK ||
+            pci_status == VGK_UEFI_PCI_ENUMERATE_CAPACITY) {
             boot_info.pci_device_count = (uint32_t)pci_device_count;
             boot_info.pci_device_entry_size = sizeof(VGK_PCI_DEVICE);
             boot_info.flags |= VGK_BOOT_FLAG_PCI;
-            if (pci_status == -2)
+            if (pci_status == VGK_UEFI_PCI_ENUMERATE_CAPACITY)
                 boot_info.flags |= VGK_BOOT_FLAG_PCI_TRUNCATED;
+        } else if (pci_status == VGK_UEFI_PCI_ENUMERATE_INCOMPLETE) {
+            /*
+             * The enumerator may have written valid records before a later
+             * handle failed. Clear every slot so no partial list survives in
+             * the boot protocol, whose unused PCI entries must remain zero.
+             */
+            for (size_t i = 0; i < sizeof(boot_info.pci_devices); ++i)
+                ((uint8_t *)boot_info.pci_devices)[i] = 0;
+            boot_info.pci_device_count = 0;
+            boot_info.pci_device_entry_size = 0;
+            boot_info.flags |= VGK_BOOT_FLAG_PCI_INCOMPLETE;
         }
         /* PCI inventory is diagnostic; failure must not block kernel boot. */
     }

@@ -1,4 +1,4 @@
-# Protokół startowy VGK – wersja 4
+# Protokół startowy VGK – wersja 5
 
 ## Cel
 
@@ -9,7 +9,7 @@ Definicje znajdują się w `include/vgk_boot_info.h`.
 ## Zasady zgodności
 
 - Sygnatura: `VGK_BOOT_INFO_MAGIC`.
-- Wersja: `VGK_BOOT_INFO_VERSION = 4`.
+- Wersja: `VGK_BOOT_INFO_VERSION = 5`.
 - Adresy i rozmiary mają stałe pola 64-bitowe.
 - Rozmiar struktury jest przekazywany w polu `structure_size`.
 - Nieznane flagi oraz niezerowe pola zarezerwowane powodują odrzucenie danych.
@@ -25,7 +25,7 @@ Definicje znajdują się w `include/vgk_boot_info.h`.
 5. Adres wejścia jądra.
 6. Opcjonalny opis bufora obrazu: adres, rozmiar, wymiary, krok wiersza i format.
 7. Opcjonalny adres tabel RSDP ACPI.
-8. Ograniczona lista znormalizowanych identyfikatorów urządzeń PCI (maksymalnie 128), bez uchwytów i wskaźników firmware; flaga informuje o ewentualnym obcięciu listy.
+8. Ograniczona lista znormalizowanych identyfikatorów urządzeń PCI (maksymalnie 128), bez uchwytów i wskaźników firmware; flaga informuje o ewentualnym obcięciu listy. Osobna flaga informuje o nieudanej, niekompletnej enumeracji; w takim przypadku częściowa lista jest celowo pomijana i nie trafia do jądra.
 
 W obecnej ścieżce UEFI wypełniane są dane dotyczące firmware, mapy pamięci i jądra. Ładowacz próbuje również pobrać bieżący tryb UEFI GOP z uchwytu konsoli tekstowej. Jeśli bufor jest liniowy, ma format RGB/BGR 8-bit na kanał i przechodzi kontrolę wymiarów, kroku wiersza oraz zakresu pamięci, jego opis trafia do protokołu. Nieobsługiwany format lub brak GOP pozostawia flagę framebuffer wyzerowaną. Informacje ACPI pozostają nieaktywne.
 
