@@ -128,3 +128,82 @@ Nie należy:
 Każde nowe odzyskane ustalenie należy dopisać do tego pliku z datą, źródłem, statusem (zatwierdzone / uzgodnione / propozycja / niezweryfikowane) i numerem wyłącznie wtedy, gdy numer jest potwierdzony.
 
 **Ten plik jest stałym punktem odniesienia dla dalszej pracy.** W miejscach, w których nie ma oryginalnego tekstu, zachowuje jawne oznaczenie luki zamiast tworzyć pozorną kompletność.
+
+## 11. Polityka nadrzędności i obowiązkowa kontrola aktualizacji
+
+**Źródło:** PR #89, „Establish mandatory VGK foundational-assumptions update policy”, plik `docs/governance/foundational-assumptions-update-policy.md`, stan źródłowego PR: Draft, otwarty i niescalony.  
+**Zakres:** wszystkie zmiany VGK, IOS, instalatora, mechanizmu uruchamiania, systemu aktualizacji, narzędzi wydawniczych i konfiguracji bezpieczeństwa.
+
+### 11.1. Zasada nadrzędna
+
+Główne założenia systemowe VGK są nadrzędnym i niezmiennym punktem odniesienia dla zwykłego rozwoju oraz aktualizacji systemu. Rozwój VGK odbywa się pod dyktando tych założeń. Nie wolno dostosowywać, osłabiać ani reinterpretować założeń po to, aby dopuścić aktualizację, która byłaby z nimi sprzeczna.
+
+Każda aktualizacja musi być zgodna ze wszystkimi obowiązującymi punktami Głównych założeń systemowych VGK. Zgodność tylko z częścią punktów nie wystarcza.
+
+### 11.2. Nienaruszalność dokumentu założeń
+
+1. Dokument Głównych założeń systemowych VGK jest dokumentem tylko do odczytu dla VGK, IOS, narzędzi aktualizacji i zwykłych procesów rozwojowych.
+2. Aktualizacja nie może zmieniać, usuwać, zastępować, przemianowywać ani obchodzić żadnego punktu dokumentu.
+3. Aktualizacja nie może zmieniać ani wyłączać mechanizmu sprawdzającego zgodność aktualizacji z tym dokumentem.
+4. Aktualizacja nie może podmienić zaufanej kopii dokumentu, jego oczekiwanego skrótu, klucza weryfikacyjnego ani reguł wymaganych zatwierdzeń.
+5. Zmiana kodu lub konfiguracji, która pośrednio osłabia którekolwiek z powyższych zabezpieczeń, jest traktowana tak samo jak bezpośrednia zmiana dokumentu i powoduje odrzucenie aktualizacji.
+
+### 11.3. Obowiązkowa kontrola każdej aktualizacji
+
+Przed dopuszczeniem aktualizacji należy:
+
+1. wskazać dokładny zakres zmian i wszystkie zmieniane składniki;
+2. sprawdzić każdy punkt Głównych założeń systemowych VGK, na który zmiana może mieć wpływ;
+3. udokumentować, dlaczego zmiana jest zgodna z każdym z tych punktów;
+4. sprawdzić, czy aktualizacja nie zmienia dokumentu założeń ani mechanizmów jego ochrony;
+5. przeanalizować kod, zależności, konfigurację, testy, wyniki CI i ryzyka regresji;
+6. odrzucić aktualizację, jeśli zgodności nie można wykazać, kontrola jest niepełna albo wyniki są niejednoznaczne.
+
+Brak dowodu zgodności nie jest zgodą. Pomyślne zakończenie testów samo w sobie nie dowodzi zgodności z założeniami.
+
+### 11.4. Dwa niezależne zatwierdzenia
+
+Aktualizacja może zostać dopuszczona wyłącznie po łącznym spełnieniu obu warunków:
+
+- **Pozytywna ocena techniczna:** asystent wspierający rozwój VGK przeprowadza przegląd i wyraźnie potwierdza zgodność aktualizacji z Głównymi założeniami oraz brak wykrytych przeszkód. W razie niezgodności, istotnej wątpliwości lub niepełnej kontroli nie udziela pozytywnej rekomendacji.
+- **Osobiste zatwierdzenie właściciela:** właściciel projektu VGK osobiście zatwierdza konkretną, sprawdzoną wersję aktualizacji i składa wymagany podpis.
+
+Warunki są łączne, a nie zamienne. Ocena techniczna nie zastępuje podpisu właściciela, a podpis właściciela nie zastępuje pozytywnej kontroli technicznej.
+
+Jeżeli któregokolwiek zatwierdzenia brakuje, zostało odrzucone albo odnosi się do innej wersji zmian, aktualizacja nie może zostać dopuszczona ani wydana.
+
+### 11.5. Wymagania dla docelowego mechanizmu aktualizacji VGK
+
+Docelowa implementacja musi egzekwować tę politykę, a nie tylko wyświetlać ostrzeżenie. Co najmniej musi:
+
+- przechowywać zaufaną, tylko do odczytu kopię Głównych założeń systemowych VGK lub ich autorytatywny skrót kryptograficzny;
+- weryfikować integralność dokumentu i pochodzenie zaufanych danych kontrolnych;
+- wymagać kompletnego rekordu pozytywnej kontroli technicznej dla dokładnego identyfikatora i skrótu aktualizacji;
+- wymagać poprawnego podpisu właściciela dla dokładnie tej samej wersji aktualizacji;
+- odrzucać aktualizację przy braku, błędzie, niezgodności lub niejednoznaczności któregokolwiek sprawdzenia;
+- wykonywać kontrolę w zaufanej części procesu aktualizacji, której aktualizowany pakiet nie może samodzielnie wyłączyć ani zmienić;
+- chronić klucze weryfikacyjne i mechanizm zaufania przed podmianą przez zwykłą aktualizację.
+
+Sama flaga „tylko do odczytu”, wpis w README lub test CI nie stanowią wystarczającego zabezpieczenia. Wymagana jest weryfikacja kryptograficzna i egzekwowanie reguł przez zaufany mechanizm pozostający poza kontrolą aktualizowanego pakietu.
+
+### 11.6. Zachowanie przy odmowie
+
+Jeżeli aktualizacja narusza choć jedno Główne założenie systemowe VGK, próbuje osłabić ochronę dokumentu, nie przechodzi kontroli lub nie ma obu wymaganych zatwierdzeń:
+
+- nie otrzymuje pozytywnej rekomendacji technicznej;
+- nie może zostać podpisana jako zatwierdzona przez właściciela;
+- nie może zostać scalona do oficjalnej gałęzi ani opublikowana jako zatwierdzone wydanie;
+- docelowy mechanizm aktualizacji VGK musi ją zablokować i zachować informację o przyczynie odmowy.
+
+Nie wolno obchodzić odmowy przez podział aktualizacji na mniejsze pakiety, zmianę nazwy, zmianę kolejności instalacji ani przeniesienie modyfikacji do IOS lub innego składnika.
+
+### 11.7. Rozdzielenie reguły projektowej od wdrożenia
+
+Polityka jest regułą procesu przeglądu, decyzji i prac nad VGK. Jej pełne techniczne egzekwowanie w działającym systemie jest osobnym zadaniem implementacyjnym i musi zostać zweryfikowane testami bezpieczeństwa.
+
+Do czasu wdrożenia i sprawdzenia mechanizmu blokującego nie wolno twierdzić, że VGK automatycznie uniemożliwia instalację niezgodnej aktualizacji. W tym okresie zasada jest egzekwowana w procesie pracy nad projektem: brak pozytywnej oceny technicznej lub brak podpisu właściciela oznacza brak zgody na scalenie i wydanie.
+
+### 11.8. Kryterium dopuszczenia
+
+**Aktualizacja VGK jest dopuszczalna wtedy i tylko wtedy, gdy wykazano jej zgodność ze wszystkimi Głównymi założeniami systemowymi VGK, kontrola techniczna zakończyła się wyraźną pozytywną rekomendacją, a właściciel projektu podpisał dokładnie tę sprawdzoną wersję. Każdy brak lub sprzeczność oznacza odmowę.**
+
