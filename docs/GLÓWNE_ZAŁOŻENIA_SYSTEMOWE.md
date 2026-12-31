@@ -1,7 +1,7 @@
 # Główne założenia systemowe VGK
 
-**Status:** kanoniczny dokument roboczy — zebrane i uporządkowane ustalenia; część historycznej numeracji i dosłownego brzmienia pozostaje nieodzyskana.  
-**Data uporządkowania:** 30 grudnia 2026 r.  
+**Status:** kanoniczny dokument roboczy — zebrane ustalenia oraz jawnie oznaczone odtworzenie redakcyjne punktów 1–59; treść odtworzona wymaga porównania i potwierdzenia właściciela.  
+**Data aktualizacji:** 31 grudnia 2026 r.  
 **Właściciel projektu:** Grzegorz Kuc
 
 > Ten dokument jest stałym miejscem pracy z głównymi założeniami VGK. Zawiera ustalenia odzyskane z wcześniejszych rozmów i dokumentacji. Nie udaje dosłownej kopii pierwotnego dokumentu tam, gdzie nie zachował się jego tekst. Nie należy ponownie rozpoczynać poszukiwania od zera: dalsze ustalenia dopisujemy tutaj, z oznaczeniem źródła i statusu.
@@ -207,3 +207,97 @@ Do czasu wdrożenia i sprawdzenia mechanizmu blokującego nie wolno twierdzić, 
 
 **Aktualizacja VGK jest dopuszczalna wtedy i tylko wtedy, gdy wykazano jej zgodność ze wszystkimi Głównymi założeniami systemowymi VGK, kontrola techniczna zakończyła się wyraźną pozytywną rekomendacją, a właściciel projektu podpisał dokładnie tę sprawdzoną wersję. Każdy brak lub sprzeczność oznacza odmowę.**
 
+
+
+## 12. Odtworzenie robocze głównych wymagań 1–59
+
+**Status tej części: odtworzenie redakcyjne do porównania i potwierdzenia przez właściciela.**  
+Wcześniejsze rozmowy potwierdzają, że punkty 1–59 były uzgodnione, lecz nie udało się odzyskać ich pełnego, dosłownego brzmienia ani pierwotnego przyporządkowania tematów do numerów. Poniższe zapisy porządkują znane kierunki projektu w spójną listę roboczą. Nie są przedstawiane jako cytat z pierwotnego dokumentu ani jako nowe zatwierdzenie właściciela. Numery w tym aneksie są numerami porządkowymi wersji odtworzeniowej i wymagają porównania z historycznym układem.
+
+### 12.1. Tożsamość i niezależność systemu
+
+1. **Niezależność VGK.** VGK jest odrębnym systemem operacyjnym rozwijanym jako własny projekt, z własnymi zasadami, strukturą i cyklem wydawniczym.
+2. **Własne jądro.** Podstawowe funkcje systemowe mają być realizowane przez jądro VGK, a nie przez jądro innego systemu operacyjnego.
+3. **Brak zależności od Linuksa.** Docelowy system nie może być dystrybucją Linuksa ani wymagać linuksowego jądra do uruchomienia i działania.
+4. **Brak zależności od Windows.** Windows nie może stanowić podstawy działania VGK ani obowiązkowego składnika jego środowiska wykonawczego.
+5. **Brak zależności od systemów Apple.** VGK nie może opierać swojej podstawowej architektury na systemach Apple.
+6. **Własna tożsamość produktu.** Nazewnictwo, interfejs, mechanizmy uruchamiania i dokumentacja mają zachowywać odrębną tożsamość VGK.
+7. **Rozwój bez naruszania założeń.** Rozbudowa funkcji nie może zmieniać niezależnego charakteru systemu ani obchodzić dokumentu nadrzędnego.
+
+### 12.2. Sprzęt i architektura procesora
+
+8. **Architektura x86-64.** Główną architekturą docelową VGK jest x86-64.
+9. **Obsługa procesorów Intel.** System ma obsługiwać zgodne procesory Intel w zakresie określonym przez architekturę i udokumentowane wymagania sprzętowe.
+10. **Obsługa procesorów AMD.** System ma obsługiwać zgodne procesory AMD, bez uzależniania podstawowych funkcji od jednego producenta.
+11. **Kompatybilność generacyjna.** Projekt ma uwzględniać starsze i przyszłe generacje procesorów, o ile spełniają jawnie określone wymagania architektury.
+12. **Obsługa wielu rdzeni.** Architektura systemu ma przewidywać pracę wielordzeniową oraz kontrolowane uruchamianie i synchronizację rdzeni.
+13. **Pamięć operacyjna.** Podstawowy cel sprzętowy obejmuje komputery z 4–8 GB RAM; wymagania minimalne i zalecane muszą być jawnie rozróżnione.
+14. **Obsługa pamięci i mapowania.** Zarządzanie pamięcią fizyczną i wirtualną musi uwzględniać ochronę obszarów jądra, procesów i urządzeń.
+15. **Obsługa przerwań.** Obsługa przerwań procesora i kontrolerów przerwań musi być zaprojektowana z uwzględnieniem bezpieczeństwa, poprawności i diagnostyki.
+
+### 12.3. Uruchamianie, instalacja i odzyskiwanie startu
+
+16. **Własny mechanizm uruchamiania.** VGK ma posiadać własny mechanizm uruchamiania, rozwijany i kontrolowany jako część projektu.
+17. **Docelowa niezależność od GRUB.** Końcowy mechanizm uruchamiania VGK nie może wymagać GRUB-a jako obowiązkowego elementu.
+18. **UEFI.** System ma obsługiwać uruchamianie na komputerach z firmware UEFI.
+19. **Starszy tryb BIOS.** Projekt ma przewidywać odrębną ścieżkę uruchamiania na zgodnych komputerach ze starszym firmware BIOS.
+20. **Uruchamianie z USB.** Użytkownik ma móc uruchomić VGK z przygotowanego nośnika USB.
+21. **Instalacja z USB.** Nośnik USB ma umożliwiać przeprowadzenie instalacji VGK na docelowym urządzeniu.
+22. **Tryb testowy bez instalacji.** O ile dany obraz wydania to przewiduje, uruchomienie testowe nie może wymagać usunięcia istniejącego systemu użytkownika.
+23. **Ochrona istniejących danych.** Instalator nie może modyfikować ani formatować wskazanych nośników lub partycji bez jednoznacznego wyboru i potwierdzenia użytkownika.
+24. **Kontrola poprawności startu.** Każdy etap uruchamiania ma sprawdzać wymagane dane wejściowe i bezpiecznie zatrzymywać start w razie wykrycia krytycznej niespójności.
+25. **Diagnostyka uruchamiania.** Błędy startu mają być raportowane w sposób umożliwiający rozpoznanie przyczyny bez ujawniania danych chronionych.
+
+### 12.4. Jądro, pamięć, urządzenia i stabilność
+
+26. **Rozdzielenie trybów pracy.** Jądro ma rozdzielać kod uprzywilejowany od kodu działającego z ograniczonymi uprawnieniami.
+27. **Ochrona pamięci jądra.** Obszary pamięci jądra nie mogą być dostępne do dowolnej modyfikacji przez nieuprzywilejowane składniki.
+28. **Kontrola alokacji.** Alokacja i zwalnianie pamięci muszą mieć jawne reguły, kontrolę błędów i testy przypadków granicznych.
+29. **Bezpieczna obsługa błędów.** Błąd krytyczny nie może prowadzić do kontynuowania pracy na podstawie niezweryfikowanych danych.
+30. **Obsługa urządzeń.** Dostęp do urządzeń ma odbywać się przez kontrolowane interfejsy i walidację danych zwracanych przez firmware oraz sterowniki.
+31. **Inwentaryzacja sprzętu.** System ma rozpoznawać dostępne urządzenia w sposób odporny na błędy enumeracji i niekompletne dane.
+32. **Jawne oznaczanie niekompletności.** Niepełna inwentaryzacja urządzeń nie może być przedstawiana jako kompletna; dane częściowe wymagają jednoznacznego oznaczenia i bezpiecznej obsługi.
+33. **Izolacja błędnych składników.** Awaria pojedynczego składnika powinna być ograniczana tak, aby nie powodowała niekontrolowanego uszkodzenia pozostałych części systemu.
+34. **Stabilność pracy.** Funkcje podstawowe muszą być testowane pod kątem długotrwałej pracy, obciążenia i powtarzalności wyników.
+
+### 12.5. Interfejs użytkownika i obsługa
+
+35. **Własne środowisko graficzne.** VGK ma rozwijać własne środowisko graficzne, spójne z tożsamością systemu.
+36. **Czytelność interfejsu.** Komunikaty i elementy interfejsu mają być zrozumiałe, jednoznaczne i dostosowane do wykonywanej czynności.
+37. **Informowanie o stanie.** Użytkownik powinien otrzymywać wiarygodne informacje o stanie systemu, operacji i wykrytych problemach.
+38. **Kontrolowane działania użytkownika.** Czynności mogące spowodować utratę danych, zmianę konfiguracji bezpieczeństwa lub uszkodzenie systemu wymagają odpowiedniej kontroli i potwierdzenia.
+39. **Dostępność podstawowej obsługi.** Podstawowe czynności administracyjne i odzyskiwania nie mogą zależeć wyłącznie od poprawnego działania środowiska graficznego.
+40. **Spójność językowa.** Nazwy i komunikaty systemowe mają być konsekwentne; preferowane jest polskie nazewnictwo tam, gdzie nie utrudnia ono precyzji technicznej.
+
+### 12.6. IOS, bezpieczeństwo i prywatność
+
+41. **IOS jako integralny opiekun systemu.** Inteligentny Opiekun Systemu jest częścią koncepcji VGK i wspiera nadzór, diagnostykę oraz ochronę.
+42. **Ograniczone uprawnienia IOS.** IOS nie może otrzymać nieograniczonej możliwości samodzielnego zmieniania nadrzędnych założeń, wyłączania zabezpieczeń ani obchodzenia kontroli właściciela.
+43. **Nadzór nad zdarzeniami.** IOS ma analizować istotne zdarzenia systemowe w granicach jawnie określonych uprawnień i zasad prywatności.
+44. **Rozróżnianie poziomów komunikatów.** Komunikaty informacyjne, ostrzegawcze i krytyczne muszą być odróżnialne, a ich skutki dla działania systemu opisane.
+45. **Ochrona danych prywatnych.** Dane prywatne mają być chronione przed nieuprawnionym dostępem; szyfrowanie danych prywatnych ma być domyślnie włączone zgodnie z zachowanym ustaleniem dotyczącym punktu 65.
+46. **Odmowa niedozwolonych działań.** Próba naruszenia chronionych plików lub wykonania zabronionej czynności ma kończyć się odmową, a nie cichym pominięciem kontroli.
+47. **Bezpieczny tryb awaryjny.** Tryb awaryjny ma zapewniać ograniczone narzędzia diagnostyczne i odzyskiwania, bez osłabiania zasad ochrony.
+48. **Rejestrowanie istotnych zdarzeń.** Zdarzenia dotyczące bezpieczeństwa i integralności mają być rejestrowane w sposób umożliwiający późniejszą analizę i kontrolę.
+
+### 12.7. Wydania, aktualizacje i odpowiedzialność
+
+49. **Rozpoznawalność oficjalnych wydań.** Oficjalne wydania VGK muszą mieć jednoznaczną identyfikację i historię pochodzenia.
+50. **Integralność składników.** System i jego wydania mają umożliwiać kontrolę integralności istotnych składników przed ich użyciem.
+51. **Kontrolowany proces aktualizacji.** Aktualizacje muszą być sprawdzane przed dopuszczeniem, a brak dowodu zgodności oznacza brak zgody.
+52. **Ochrona przed nieautoryzowanym kopiowaniem.** Ochrona składników systemu przed nieautoryzowanym kopiowaniem pozostaje odrębnym wymaganiem, którego tytuł potwierdzono jako punkt 60.
+53. **Ochrona oficjalnych wydań.** Ochrona oficjalnych wydań VGK pozostaje odrębnym wymaganiem, którego tytuł potwierdzono jako punkt 61.
+54. **Zachowanie historii zmian.** Zmiany, decyzje, wyniki testów i ograniczenia wydań mają być dokumentowane.
+55. **Rozdzielenie odpowiedzialności.** Propozycja społeczności, ocena techniczna i decyzja właściciela są odrębnymi etapami; żaden z nich nie zastępuje pozostałych.
+56. **Ciągłość autorstwa.** Historia autorstwa i wkładu w projekt musi pozostać prawdziwa i możliwa do prześledzenia.
+57. **Ciągłość projektu.** Projekt powinien zachować możliwość dalszego rozwoju bez fałszowania autorstwa i bez nieuprawnionego przejęcia nadrzędnych decyzji.
+58. **Weryfikacja przed wydaniem.** Wydanie wymaga odpowiednich testów, przeglądu bezpieczeństwa, udokumentowania ograniczeń i potwierdzenia zgodności.
+59. **Brak automatycznej zgody.** Opisanie wymagania, pozytywny wynik pojedynczego testu lub przygotowanie kodu nie oznacza samo przez się zatwierdzenia, wdrożenia ani zgody na wydanie.
+
+### 12.8. Zasady dalszego porównania i zatwierdzenia
+
+1. Właściciel może wskazać punkty, których treść lub numeracja różni się od wcześniejszego dokumentu; korekty należy nanosić z zachowaniem historii.
+2. Po odzyskaniu oryginalnego tekstu ma on pierwszeństwo przed redakcyjnym odtworzeniem.
+3. Do czasu potwierdzenia aneks 12 pozostaje materiałem rekonstrukcyjnym, a nie dowodem, że wszystkie 59 zapisów ma dokładnie takie brzmienie i kolejność jak pierwotna lista.
+4. Punkty 60, 61 i zakres punktu 65 zachowują status potwierdzonych ustaleń opisanych w rozdziałach 6–7; aneks nie zmienia ich numeracji ani statusu.
+5. Rozdział 11 określa obowiązkową kontrolę zmian i aktualizacji. Samo dodanie tego aneksu nie oznacza wdrożenia automatycznego mechanizmu egzekwowania polityki.
