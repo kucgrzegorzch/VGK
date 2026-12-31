@@ -6,8 +6,9 @@
 static unsigned failures;
 #define CHECK(x, m) do { if (!(x)) { puts("FAIL: " m); ++failures; } } while (0)
 
-static VGK_EFI_PCI_IO_PROTOCOL protocols[2];
-static VGK_EFI_HANDLE handles[2] = {(void *)1, (void *)2};
+static VGK_EFI_PCI_IO_PROTOCOL protocols[3];
+static VGK_EFI_HANDLE handles[3] = {(void *)1, (void *)2, (void *)3};
+static VGK_EFI_UINTN handle_count = 2U;
 static uint32_t free_pool_calls;
 static int fail_free_pool;
 static int fail_second_handle_protocol;
@@ -51,7 +52,7 @@ static VGK_EFI_STATUS VGK_EFIAPI mock_locate(
     (void)guid;
     if (search_type != VGK_EFI_LOCATE_BY_PROTOCOL || key != 0)
         return UINT64_C(0x8000000000000002);
-    *count = 2U;
+    *count = handle_count;
     *result = handles;
     return 0;
 }
@@ -66,6 +67,8 @@ static VGK_EFI_STATUS VGK_EFIAPI mock_handle_protocol(
         if (fail_second_handle_protocol)
             return UINT64_C(0x8000000000000002);
         *interface = &protocols[1];
+    } else if (handle == handles[2]) {
+        return UINT64_C(0x8000000000000002);
     } else {
         return UINT64_C(0x8000000000000002);
     }
@@ -157,12 +160,25 @@ int main(void)
     CHECK(free_pool_calls == 4U,
           "handle buffer leaked on capacity result");
 
+    /* A later unreadable handle must override capacity, even after the
+       output buffer is full; the enumerator must inspect every handle. */
+    handle_count = 3U;
+    count = 99U;
+    CHECK(vgk_uefi_pci_enumerate(&services, one_slot, 1U, &count) ==
+          VGK_UEFI_PCI_ENUMERATE_INCOMPLETE,
+          "later handle failure did not take precedence over capacity");
+    CHECK(count == 1U && one_slot[0].vendor_id == 0x8086U,
+          "valid record was not retained while reporting incomplete inventory");
+    CHECK(free_pool_calls == 5U,
+          "handle buffer leaked after capacity plus later handle failure");
+    handle_count = 2U;
+
     count = 99U;
     CHECK(vgk_uefi_pci_enumerate(&services, 0, 0U, &count) ==
           VGK_UEFI_PCI_ENUMERATE_CAPACITY,
           "zero-capacity inventory was not reported");
     CHECK(count == 0U, "zero-capacity result count is incorrect");
-    CHECK(free_pool_calls == 5U,
+    CHECK(free_pool_calls == 6U,
           "handle buffer leaked on zero-capacity result");
 
     fail_free_pool = 1;
@@ -170,7 +186,7 @@ int main(void)
     CHECK(vgk_uefi_pci_enumerate(&services, inventory, 2U, &count) ==
           VGK_UEFI_PCI_ENUMERATE_FIRMWARE_ERROR,
           "FreePool failure was not propagated");
-    CHECK(free_pool_calls == 6U, "FreePool failure path was not exercised");
+    CHECK(free_pool_calls == 7U, "FreePool failure path was not exercised");
     CHECK(count == 0U && inventory[0].vendor_id == 0U,
           "firmware error exposed a partial PCI inventory");
 
