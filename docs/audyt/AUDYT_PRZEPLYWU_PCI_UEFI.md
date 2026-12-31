@@ -2,8 +2,8 @@
 
 **Data opracowania:** 31 grudnia 2026 r.  
 **Status:** dokumentacja audytu roboczego; bez zmian kodu i bez zatwierdzenia poprawek.  
-**Zakres bazowy:** połączony zakres PR #104 i PR #105.  
-**Gałąź bazowa:** `fix/pci-incomplete-boot-protocol`, commit `517eab2aec384b83d90ed018bb214b59f1491c48`.
+**Zakres bazowy:** zintegrowane drzewo PR #104 + PR #105, commit kontrolny `f6c29fc6a59f2f1e60798b984906cb4b2f85e34d`.  
+**Gałąź PR #106:** `docs/pci-audit-followup`; PR dokumentacyjny pozostaje Draft.
 
 ## 1. Cel i granice audytu
 
@@ -45,6 +45,12 @@ W `src/kernel_native.c` jądro sprawdza flagi i emituje komunikaty diagnostyczne
 
 `tests/test_boot_info.c` obejmuje m.in. poprawną listę PCI, stan niekompletny bez listy, sprzeczne flagi, licznik i dane przy niekompletności, błędny numer urządzenia, `0xFFFF`, nieprawidłowe oznaczenie obcięcia, dane poza licznikiem oraz powtórzony adres funkcji.
 
+### 2.5. Enumeracja po osiągnięciu pojemności — rozstrzygnięcie wersji
+
+W zintegrowanym drzewie kontrolnym PR #104 + PR #105, commit `f6c29fc6a59f2f1e60798b984906cb4b2f85e34d`, `boot/uefi/uefi_pci.c` nie przerywa pętli po osiągnięciu pojemności. Ustawia status `CAPACITY`, ale nadal sprawdza kolejne uchwyty. Jeżeli późniejszy uchwyt nie daje się odczytać, `INCOMPLETE` ma pierwszeństwo. Test `tests/test_uefi_pci.c` zawiera trzeci uchwyt, który jest nieczytelny po zapełnieniu jednopozycyjnego bufora, i oczekuje `INCOMPLETE`.
+
+**Uwaga o historii gałęzi:** bezpośredni odczyt pliku `boot/uefi/uefi_pci.c` z końcowego commitu gałęzi PR #105 (`517eab2...`) pokazuje starszą wersję z `break`. Nie jest to wersja w zintegrowanym drzewie PR #104 + #105, ponieważ PR #105 jest warstwą zależną i jego wynik integracji uwzględnia zmianę z gałęzi bazowej PR #104. Weryfikując zachowanie połączonych PR-ów, należy używać drzewa integracyjnego, a nie pojedynczego pliku z samej gałęzi PR #105. Nie zgłasza się zatem błędu `break` jako wady zintegrowanego kodu.
+
 ## 3. Zidentyfikowane kwestie do dalszej weryfikacji
 
 ### 3.1. Inicjalizacja bufora odczytu konfiguracji
@@ -67,6 +73,14 @@ Aktualna walidacja odrzuca `0xFFFF`, ale dopuszcza `0x0000`. Przed zmianą regu�
 
 Walidacja formatu i statusów wykrywa wiele błędów, lecz nie uwierzytelnia fizycznej tożsamości urządzeń. Firmware może teoretycznie zwrócić syntaktycznie poprawne, lecz fałszywe dane wraz z sukcesem. Inwentarz PCI nie może być samodzielnym dowodem zaufania do urządzenia.
 
+### 3.5. Licznik wyjściowy przy błędnych argumentach
+
+W `vgk_uefi_pci_enumerate()` sprawdzenie argumentów następuje przed przypisaniem `*count = 0`. Jeżeli wskaźnik `count` jest prawidłowy, ale inny argument jest błędny (np. brak wymaganej usługi albo `cap > 0` przy `out == NULL`), funkcja zwraca `FIRMWARE_ERROR`, pozostawiając poprzednią wartość licznika bez zmian.
+
+Wywołujący musi więc ignorować `count` przy każdym wyniku błędu. Bezpieczniejszy i czytelniejszy kontrakt API powinien zerować licznik natychmiast po sprawdzeniu, że sam wskaźnik `count` nie jest pusty, a dopiero potem walidować pozostałe argumenty. Warto dodać test, który ustawia licznik na wartość niezerową i wywołuje funkcję z nieprawidłowym `bs`, brakującą usługą lub niezgodnością `cap/out`.
+
+Jest to zalecenie do poprawy kontraktu i testów; nie zmieniono kodu.
+
 ## 4. Zalecany plan testów
 
 | Obszar | Przypadki |
@@ -76,6 +90,8 @@ Walidacja formatu i statusów wykrywa wiele błędów, lecz nie uwierzytelnia fi
 | Identyfikatory | `0xFFFF`, `0x0000` (do rozstrzygnięcia), poprawny identyfikator |
 | Bufor | Mock częściowego zapisu przy `EFI_SUCCESS` jako test odporności i dokumentacja ograniczeń |
 | Enumeracja | Pusta lista, limit pojemności, błąd po osiągnięciu limitu, błąd zwolnienia puli |
+| Argumenty enumeratora | Nieprawidłowe `bs`, brak wymaganych funkcji, `cap > 0` i `out == NULL`; licznik wejściowy niezerowy |
+| Lokalizacja urządzenia | Błąd `GetLocation`, segment > 65535, magistrala > 255, urządzenie > 31, funkcja > 7 |
 | Protokół startowy | Sprzeczne flagi, niezerowe dane przy `PCI_INCOMPLETE`, duplikat BDF |
 | Przekazanie do jądra | Brak wykorzystania listy częściowej; poprawne komunikaty dla stanów pełnego, obciętego i niekompletnego |
 
@@ -85,10 +101,12 @@ Test częściowego zapisu przy `EFI_SUCCESS` powinien dokumentować zachowanie o
 
 1. Mechanizm odrzucania częściowej listy PCI przed przekazaniem jej do jądra jest spójny z walidacją protokołu startowego.
 2. Jądro traktuje inwentarz PCI diagnostycznie; błąd enumeracji nie blokuje startu.
-3. Należy zainicjalizować bufor odczytu konfiguracji i rozszerzyć testy odporności.
-4. Status błędu firmware może wymagać dokładniejszego raportowania.
-5. Reguła dla identyfikatora `0x0000` pozostaje nierozstrzygnięta.
-6. Brak testu na fizycznym sprzęcie i brak niezależnego uwierzytelnienia danych firmware muszą pozostać jawnie opisanymi ograniczeniami.
+3. W zintegrowanym drzewie PR #104 + #105 enumerator sprawdza także uchwyty występujące po osiągnięciu pojemności; nie stwierdzono tu błędu opisanego w starszej wersji gałęzi PR #105.
+4. Należy zainicjalizować bufor odczytu konfiguracji i rozszerzyć testy odporności.
+5. Należy rozważyć zerowanie licznika wyjściowego także przy błędnych argumentach enumeratora.
+6. Status błędu firmware może wymagać dokładniejszego raportowania.
+7. Reguła dla identyfikatora `0x0000` pozostaje nierozstrzygnięta.
+8. Brak testu na fizycznym sprzęcie i brak niezależnego uwierzytelnienia danych firmware muszą pozostać jawnie opisanymi ograniczeniami.
 
 ## 6. Status prac i warunki dalszego działania
 
@@ -99,3 +117,24 @@ Test częściowego zapisu przy `EFI_SUCCESS` powinien dokumentować zachowanie o
 - **Scalanie:** nie wykonano.
 - **Następny etap:** dalsza kontrola ścieżki błędów i testów PCI; ewentualne zmiany dopiero po odrębnej zgodzie właściciela.
 - **Kontrola nadrzędna:** przed przyjęciem zmian obowiązuje pełna kontrola zgodności z dokumentem `docs/GLÓWNE_ZAŁOŻENIA_SYSTEMOWE.md` oraz odpowiednimi zasadami rejestru dokumentów nadrzędnych.
+
+## 7. Uzupełnienie audytu — 31 grudnia 2026 r.
+
+### 7.1. Zwolnienie bufora uchwytów
+
+W zintegrowanym kodzie, jeśli `LocateHandleBuffer` zwróci niepusty wskaźnik bufora, enumerator wywołuje `FreePool` po zakończeniu pętli. Błąd `FreePool` zmienia wynik na `FIRMWARE_ERROR`, zeruje wszystkie zachowane rekordy i ustawia licznik na zero. Test `tests/test_uefi_pci.c` sprawdza błąd zwolnienia i potwierdza, że częściowy inwentarz nie jest wtedy zwracany.
+
+### 7.2. Luki w obecnych testach odczytu pojedynczego urządzenia
+
+W sprawdzonym `tests/test_uefi_pci.c` mock `GetLocation` zawsze zwraca sukces i prawidłowe wartości. Brakuje bezpośrednich przypadków błędu tej usługi oraz wartości segmentu, magistrali, urządzenia i funkcji poza dopuszczonym zakresem. Brakuje też testów, że `out` pozostaje niezmieniony po błędzie odczytu lub błędzie lokalizacji. Te przypadki należy dodać do planu testów.
+
+### 7.3. Zakres weryfikacji
+
+Odczytano i porównano:
+- `boot/uefi/uefi_pci.c` z head PR #104;
+- `boot/uefi/uefi_pci.c` z head PR #105;
+- `boot/uefi/uefi_pci.c` ze zintegrowanego commitu PR #104 + #105;
+- `tests/test_uefi_pci.c` ze zintegrowanego commitu;
+- `boot/uefi/bootx64.c` ze zintegrowanego commitu.
+
+Wniosek o zachowaniu po przekroczeniu pojemności opiera się na zintegrowanym commicie `f6c29fc6a59f2f1e60798b984906cb4b2f85e34d`, nie na samym head gałęzi PR #105. Nie uruchamiano w tej turze nowych testów CI ani testów na fizycznym komputerze.
