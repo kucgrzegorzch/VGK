@@ -95,9 +95,9 @@ int vgk_uefi_pci_enumerate(
 
         if (found == cap) {
             result = VGK_UEFI_PCI_ENUMERATE_CAPACITY;
-            break;
+        } else {
+            out[found++] = d;
         }
-        out[found++] = d;
     }
 
     if (handles) {
