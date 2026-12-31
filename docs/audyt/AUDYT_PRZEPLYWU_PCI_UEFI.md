@@ -427,3 +427,43 @@ To jawny kontrakt, a nie dowód, że tablice pozostają niezmienione po błędzi
 - Testy źródłowe pokazują zamierzone przypadki i kontrakty, ale w tej turze nie uruchamiano testów ani CI.
 
 **Wniosek:** VGK ma użyteczny, defensywny fundament do przygotowania nieaktywnych mapowań MMIO oraz testy negatywne dla wzorca APIC. Nie ma jeszcze kompletnego, ogólnego i bezpiecznego mechanizmu przydzielania zasobów PCI sterownikom. Przed wykorzystaniem podobnego kodu dla BAR trzeba określić walidację BAR, konflikty z mapą pamięci, cache attributes, aliasy, atomowość/wycofanie mapowań oraz uprawnienia właściciela zasobu.
+
+
+## 15. Powiązanie przyszłych sterowników z menedżerem procesów i zaporą
+
+### 15.1. Dokumentacja projektu a stan wykonawczy
+
+Plik `docs/PROJEKT_ZAPORY_I_MENEDZERA_PROCESOW.md` opisuje docelowe funkcje zapory i menedżera procesów oraz etapowanie ich realizacji. Sam dokument określa je jako projekt funkcjonalny do omówienia i dalszego wdrażania. Wymienia m.in. usługę zapory z ograniczonymi uprawnieniami, filtrowanie w warstwie sieciowej jądra, model reguł, widok procesów, priorytety i ochronę procesów krytycznych. Są to wymagania/projekt, a nie dowód istnienia działających usług.
+
+Dokument `docs/TRYB_AWARYJNY.md` również wyraźnie oznacza opisane środowisko ratunkowe jako zaprojektowane, niezaimplementowane. Nie można więc obecnie opierać procedury odzyskiwania sterowników na założeniu, że gotowy tryb awaryjny już istnieje.
+
+### 15.2. Co potwierdza badany kod jądra
+
+W pliku `src/kernel_native.c` (SHA `13666ae7ac383c188ac7c0b8f2c3478741b941f8`) nie znaleziono symboli ani tekstowych odwołań do planisty, przełączania kontekstu, procesów/zadań, zapory, stosu sieciowego, gniazd, ładowania sterowników, trybu użytkownika/ring 3, wywołań systemowych, IOMMU ani DMA. To ograniczone ustalenie dotyczące tego konkretnego pliku i badanego drzewa/gałęzi, nie dowód, że żaden eksperymentalny kod nie istnieje w jakiejkolwiek innej gałęzi.
+
+W sprawdzonym zakresie nie ma podstaw, aby uznać, że VGK ma już działający menedżer procesów, izolację procesów użytkownika lub zaporę sieciową, które mogłyby ograniczać sterownik PCI. Samo istnienie dokumentacji projektu nie zapewnia izolacji.
+
+### 15.3. Znaczenie dla bezpieczeństwa sterowników PCI
+
+Przyszły sterownik działający z pełnymi uprawnieniami jądra mógłby potencjalnie wpływać na pamięć jądra i urządzenia. Dlatego nie wolno uznać przyszłego menedżera procesów ani zapory sieciowej za wystarczającą izolację sterowników. Są to odrębne warstwy: zapora kontroluje komunikację sieciową, menedżer procesów kontroluje procesy, a sterownik jądra wymaga osobnego modelu zaufania i dostępu do zasobów sprzętowych.
+
+Przed dopuszczeniem sterowników PCI trzeba określić co najmniej:
+- czy sterownik działa w jądrze, w odrębnym procesie użytkownika, czy w ograniczonym środowisku pośrednim;
+- kto może przydzielić sterownikowi zakres BAR/MMIO i jak odbiera mu się ten dostęp;
+- czy DMA jest domyślnie zablokowane do czasu przydzielenia ograniczonego obszaru pamięci;
+- jak IOMMU jest wykrywane i konfigurowane oraz co robi VGK, gdy sprzęt go nie udostępnia;
+- jak weryfikowane są podpis, wydawca, wersja, zgodność ABI i zależności sterownika przed jego uruchomieniem;
+- jak system reaguje na awarię, zawieszenie, naruszenie pamięci lub próbę dostępu poza przydzielonym zasobem;
+- jak bezpiecznie wycofać sterownik i jego mapowania bez pozostawienia aktywnych DMA lub częściowo zmienionych tablic stron.
+
+### 15.4. Znaczenie istniejącego łańcucha zaufania
+
+`docs/BEZPIECZENSTWO.md` opisuje eksperymentalny łańcuch weryfikacji podpisanego wykazu VGKM i skrótów plików w ścieżce UEFI. Dokument wyraźnie zaznacza, że kontrola sterowników przez jądro należy do docelowego łańcucha i że nie jest to jeszcze pełna ochrona całego systemu. Weryfikacja pliku przy uruchamianiu jest potrzebnym fundamentem, ale sama nie ogranicza zachowania już uruchomionego sterownika.
+
+### 15.5. Wniosek i zalecana kolejność
+
+Na podstawie sprawdzonych dokumentów i pliku jądra menedżer procesów, zapora i środowisko ratunkowe pozostają projektem, a nie gotową warstwą ochronną dla sterowników. Nie należy jeszcze uruchamiać automatycznego ładowania sterowników PCI ani przyznawać im dostępu do BAR/MMIO/DMA.
+
+Zalecana kolejność to: najpierw ustalić model uprawnień i izolacji sterowników; następnie określić bezpieczne przydzielanie MMIO i DMA/IOMMU; później zbudować kontrolowane ładowanie z weryfikacją pochodzenia i wersji; na końcu dopiero integrować automatyczne dopasowywanie sterowników do urządzeń. Każdy etap wymaga osobnych testów negatywnych i procedury awaryjnego wycofania.
+
+**Zakres tej tury:** odczyt dokumentacji i statyczna inspekcja `src/kernel_native.c`. Nie zmieniano kodu ani testów, nie uruchamiano testów/CI i nie wykonywano prób na sprzęcie.
