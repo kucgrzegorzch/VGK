@@ -332,3 +332,64 @@ Sama obecność poprawnego rekordu PCI nie może być traktowana jako uwierzytel
 - Dokument planu PCI deklaruje separację inwentaryzacji od uruchamiania sterowników i wyłączenie BAR/MMIO/DMA na tym etapie.
 - Nie znaleziono w sprawdzonym zakresie użycia inwentarza do sterowania sprzętem.
 - Nie zmieniono kodu ani testów; nie uruchamiano testów ani CI w tej turze.
+
+
+## 13. Gotowość architektury do przyszłych sterowników i menedżera urządzeń
+
+### 13.1. Czy istnieje już menedżer urządzeń lub ładowanie sterowników?
+
+W drzewie plików sprawdzonym dla commitu bazowego audytu nie znaleziono modułu o nazwie ani roli menedżera urządzeń, rejestru dopasowań sterowników, mechanizmu ładowania sterowników urządzeń ani wspólnego interfejsu sterownika PCI. Nie znaleziono również implementacji obsługi BAR urządzeń PCI, mapowania ich MMIO, ograniczania DMA przez IOMMU ani routingu przerwań urządzeń PCI.
+
+To stwierdzenie dotyczy przejrzanego drzewa i nie wyklucza eksperymentalnych prac w innych gałęziach lub późniejszych commitach.
+
+### 13.2. Co jest już zaprojektowane?
+
+`docs/PLAN_GRAFIKI_I_MULTIMEDIOW.md` wyraźnie rozdziela:
+- podstawowy obraz przez UEFI GOP;
+- wykrywanie i raportowanie urządzeń;
+- wspólny interfejs urządzenia graficznego;
+- sterowniki oddzielone od aplikacji;
+- kontrolowane ładowanie sterowników z weryfikacją integralności i pochodzenia.
+
+Dokument wymaga, aby brak dedykowanego sterownika nie blokował uruchomienia systemu, a błędny sterownik umożliwiał powrót do obrazu podstawowego. Wymienia również zależności: ochronę pamięci, PCI/PCIe i mapowanie pamięci urządzeń, przerwania, timery, synchronizację, procesy i uprawnienia oraz infrastrukturę aktualizacji i wycofywania sterowników.
+
+Plan przewiduje testy poprawnej inicjalizacji, błędnych odpowiedzi urządzenia, timeoutu, kontrolowanego powrotu, nieprawidłowego sterownika i wycofania aktualizacji. Są to wymagania projektowe, a nie potwierdzenie gotowej implementacji.
+
+### 13.3. Istniejący wzorzec MMIO dla APIC
+
+W repozytorium istnieje `vgk_apic_build_mmio_plan()` i `vgk_apic_prepare_mmio_mappings()`. Pierwsza funkcja sprawdza dane CPU/APIC, dane MADT, zakres fizyczny i pokrycie zakresów przez mapę pamięci firmware. Tworzy plan zakresów fizycznych bez dotykania rejestrów sprzętowych.
+
+Druga funkcja przyjmuje nieaktywne tablice stron i przygotowuje mapowania identity RW+NX+UC. Nagłówek wyraźnie stwierdza, że funkcja nie odczytuje ani nie zapisuje MSR, nie dotyka MMIO, nie aktywuje CR3, nie programuje APIC i nie włącza przerwań. Przy błędzie mapowania po częściowym postępie należy odrzucić cały zestaw nieaktywnych tablic stron.
+
+To dobry wzorzec rozdzielenia walidacji/planu od przygotowania mapowań. Nie jest jednak gotowym mechanizmem dla urządzeń PCI: plan APIC jest wyprowadzany z MADT i stanu CPU, a nie z BAR urządzeń PCI. Nie wolno używać go jako dowodu, że obsługa BAR, DMA lub sterowników PCI jest już zaimplementowana.
+
+### 13.4. Minimalne warunki przed uruchomieniem pierwszego sterownika PCI
+
+Przed dopuszczeniem sterownika urządzenia należy zaprojektować i zweryfikować co najmniej:
+
+1. **Zaufane źródło i dopasowanie:** sterownik musi być podpisany lub w inny zatwierdzony sposób uwierzytelniony; identyfikatory PCI są danymi do dopasowania, nie dowodem zaufania.
+2. **Kontrakt menedżera urządzeń:** jednoznaczne stany urządzenia, właściciel zasobów, wiązanie i odłączanie sterownika, obsługa urządzeń nieznanych i konfliktów.
+3. **Zasoby PCI:** odczyt i walidacja BAR oraz innych wymaganych zasobów przed ich użyciem; bez kolizji z mapą pamięci i innymi urządzeniami.
+4. **Ochrona pamięci:** mapowanie MMIO z właściwymi atrybutami pamięci i minimalnym zakresem; brak wykonywalności stron MMIO.
+5. **DMA:** domyślnie brak DMA; przed jego dopuszczeniem kontrola zakresów i mapowań, a IOMMU używane, jeśli jest dostępne i obsługiwane. Brak IOMMU musi mieć jawnie zdefiniowaną bezpieczną politykę.
+6. **Przerwania i synchronizacja:** walidacja sposobu obsługi przerwań, timeouty, blokady i bezpieczne zachowanie po awarii.
+7. **Izolacja i uprawnienia:** sterownik nie może otrzymywać szerszych uprawnień niż konieczne; należy określić, które części działają w jądrze, a które mogą być izolowane.
+8. **Awaria i wycofanie:** kontrolowana inicjalizacja, limit czasu, zatrzymanie urządzenia, odłączenie sterownika i powrót do trybu podstawowego.
+9. **Testy negatywne:** błędne BAR, zakresy poza pamięcią fizyczną, konflikty zasobów, błędne odpowiedzi urządzenia, timeouty, odłączenie, błędy DMA i nieprawidłowy podpis sterownika.
+10. **Aktualizacje:** wersjonowanie, weryfikacja pochodzenia i integralności oraz możliwość powrotu do poprzedniej sprawdzonej wersji.
+
+### 13.5. Zalecana kolejność dalszych prac projektowych
+
+Nie należy rozpoczynać od sterownika konkretnej karty. Najpierw należy określić kontrakt menedżera urządzeń oraz model zasobów i zaufania. Następnie zaprojektować oddzielny, ograniczony etap odczytu i walidacji BAR bez uruchamiania DMA i sterownika. Dopiero po przeglądzie bezpieczeństwa można przygotować minimalny sterownik próbny dla wybranego, dobrze udokumentowanego urządzenia.
+
+Podstawowy framebuffer GOP musi pozostać niezależną ścieżką obrazu awaryjnego. Niepowodzenie sterownika GPU nie może blokować startu systemu ani pozbawiać użytkownika diagnostyki.
+
+### 13.6. Status weryfikacji
+
+- W przejrzanym drzewie nie znaleziono gotowego menedżera urządzeń ani mechanizmu ładowania sterowników PCI.
+- Plan grafiki opisuje docelowe elementy i wymagania bezpieczeństwa, ale sam zaznacza, że jest dokumentem projektowym.
+- Istnieje wzorzec planowania i przygotowania mapowań MMIO dla APIC; jego zakres nie obejmuje BAR urządzeń PCI.
+- Zebrano minimalne warunki bezpieczeństwa przed uruchomieniem pierwszego sterownika.
+- Nie zmieniono kodu, testów ani konfiguracji CI.
+- Nie uruchamiano testów ani nowego CI w tej turze.
+- Wszystkie dalsze elementy menedżera urządzeń i sterowników pozostają pracą projektową lub do wykonania.
