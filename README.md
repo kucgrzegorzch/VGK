@@ -2,6 +2,10 @@
 
 VGK jest eksperymentalnym projektem niezależnego systemu operacyjnego. Ten etap zawiera własny, freestanding kernel ELF64. Historyczny prototyp 0.1 był uruchamiany przez bootloader zgodny z Multiboot2; docelowy mechanizm uruchamiania VGK jest rozwijany niezależnie. Nie jest to jeszcze kompletny system operacyjny.
 
+## Dokumentacja nadrzędna i rejestr
+
+Punktem wejścia do dokumentów nadrzędnych, ich statusu i obowiązkowej procedury kontroli jest [Rejestr dokumentów nadrzędnych i zasad pracy VGK](docs/governance/REJESTR_DOKUMENTOW_NADRZEDNYCH.md). Rejestr wyraźnie rozróżnia pełne założenia systemowe, wymagania użytkowe oraz politykę ich ochrony. Nie należy traktować wstępnego szkicu 10 zasad jako kompletnej, rozbudowanej listy wymagań.
+
 ## Stan funkcji
 
 - [x] Własny punkt wejścia jądra i przejście do trybu 64-bitowego
