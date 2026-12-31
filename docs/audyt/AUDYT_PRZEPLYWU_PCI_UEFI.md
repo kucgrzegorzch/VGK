@@ -467,3 +467,41 @@ Na podstawie sprawdzonych dokumentów i pliku jądra menedżer procesów, zapora
 Zalecana kolejność to: najpierw ustalić model uprawnień i izolacji sterowników; następnie określić bezpieczne przydzielanie MMIO i DMA/IOMMU; później zbudować kontrolowane ładowanie z weryfikacją pochodzenia i wersji; na końcu dopiero integrować automatyczne dopasowywanie sterowników do urządzeń. Każdy etap wymaga osobnych testów negatywnych i procedury awaryjnego wycofania.
 
 **Zakres tej tury:** odczyt dokumentacji i statyczna inspekcja `src/kernel_native.c`. Nie zmieniano kodu ani testów, nie uruchamiano testów/CI i nie wykonywano prób na sprzęcie.
+
+
+## 16. Łańcuch podpisu VGKM a przyszłe dopuszczanie sterowników
+
+### 16.1. Co już istnieje w kodzie
+
+W `boot/crypto/manifest.c` parser `vgk_manifest_open()` sprawdza podpis Ed25519 wykazu VGKM, jego format i wpisy. `vgk_manifest_verify_files()` odczytuje każdy plik wymieniony w poprawnie podpisanym wykazie i porównuje jego rozmiar oraz SHA-256 z danymi wykazu.
+
+Adapter `boot/uefi/uefi_release_verify.c` łączy ten mechanizm z odczytem plików z woluminu UEFI. Funkcja `vgk_uefi_load_and_verify_release()` pobiera `EFI/VGK/VGKM` i `EFI/VGK/VGKM.sig`, a następnie weryfikuje pliki wskazane w wykazie. W `boot/uefi/bootx64.c` brak zaufanego klucza kończy się odmową startu; gdy klucz jest dostępny, ładowacz weryfikuje wykaz i dopiero potem odnajduje wpis `boot/kernel.elf` oraz ładuje jądro.
+
+Ważne rozróżnienie: kod weryfikuje wszystkie pliki wpisane do wykazu, nie zaś automatycznie każdy plik znaleziony na dysku. To, które pliki są chronione, zależy od listy przekazanej narzędziu przygotowującemu wydanie.
+
+### 16.2. Co faktycznie obejmuje obecny przebieg CI
+
+W `.github/workflows/uefi-stage0.yml` przebieg QEMU tworzy tymczasową parę Ed25519, generuje nagłówek z tymczasowym kluczem publicznym i podpisuje wykaz, do którego jako plik wydania przekazuje `boot/kernel.elf`. Analogicznie przygotowywane są obrazy testowe dla wybranych prób jądra.
+
+Jest to prawidłowy sposób testowania ścieżki kryptograficznej bez umieszczania klucza prywatnego w repozytorium. Nie ustanawia jednak produkcyjnej tożsamości wydawcy VGK. Dokument bezpieczeństwa potwierdza, że produkcyjny klucz publiczny nie jest jeszcze osadzony w zwykłym obrazie UEFI, a CI używa losowego klucza tymczasowego.
+
+### 16.3. Czego ten mechanizm jeszcze nie zapewnia sterownikom
+
+- Obecny testowy wykaz CI obejmuje jądro `boot/kernel.elf`; nie dowodzi weryfikacji kompletnego zestawu przyszłych sterowników.
+- Format VGKM może wymienić dodatkowe pliki, ale samo umieszczenie sterownika we wpisie nie tworzy jeszcze mechanizmu jego ładowania, dopasowania do urządzenia ani przyznawania uprawnień.
+- Nie znaleziono w badanym kodzie ścieżki, która przed każdym uruchomieniem sterownika sprawdzałaby jego wpis VGKM i wiązała wynik z konkretnym urządzeniem PCI.
+- Weryfikacja integralności przy starcie nie chroni przed błędami lub nadużyciami kodu sterownika po jego uruchomieniu.
+- Brakuje produkcyjnej procedury ustanowienia, rotacji i unieważnienia klucza wydawcy oraz polityki wersji bezpieczeństwa zapobiegającej nieautoryzowanemu cofnięciu do starego, poprawnie podpisanego sterownika.
+
+### 16.4. Zalecenia przed dopuszczeniem sterowników
+
+1. Ustalić i zatwierdzić przez właściciela sposób ustanowienia produkcyjnego klucza publicznego. Klucz prywatny musi pozostać poza repozytorium, obrazem i rozmową.
+2. Zdefiniować manifest wydania obejmujący każdy składnik, który ma być chroniony, z jawnym typem/rolą pliku, wersją ABI i minimalną wersją bezpieczeństwa.
+3. Zaprojektować w jądrze kontrolę, która nie pozwoli sterownikowi wejść w stan aktywny bez pozytywnego wyniku weryfikacji i zgodności z polityką systemu.
+4. Powiązać tożsamość zweryfikowanego pliku z konkretnym obiektem sterownika i urządzeniem, aby wynik sprawdzenia jednego pliku nie mógł zostać użyty do autoryzacji innego.
+5. Zaprojektować rotację i unieważnianie kluczy, ochronę przed downgrade oraz procedurę odzyskiwania po utracie klucza.
+6. Oddzielić testy poprawnego podpisu od testów odmowy uruchomienia sterownika zmienionego, niepodpisanego, wycofanego, o niezgodnym ABI lub przypisanego do niewłaściwego urządzenia.
+
+**Wniosek:** VGK ma działający eksperymentalny fundament podpisanego wykazu i sprawdzania integralności plików w ścieżce UEFI. Obecny przebieg CI potwierdza tę ścieżkę dla jądra testowego, a nie gotową politykę zaufania i izolacji sterowników. Przed uruchomieniem sterowników PCI trzeba zbudować osobną bramkę dopuszczania sterownika, opartą na produkcyjnym kluczu i jawnej polityce uprawnień.
+
+**Zakres tej tury:** statyczna inspekcja `boot/crypto/manifest.c`, `boot/uefi/uefi_release_verify.c`, `boot/uefi/bootx64.c`, `boot/uefi/uefi_release_verify.h`, `include/vgk_boot_info.h`, `docs/FORMAT_WYKAZU_VGKM.md`, `docs/BEZPIECZENSTWO.md`, `tools/przygotuj_wydanie.py` i `.github/workflows/uefi-stage0.yml`. Nie zmieniano kodu ani testów, nie uruchamiano testów/CI i nie wykonywano prób na sprzęcie.
