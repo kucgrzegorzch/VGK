@@ -505,3 +505,44 @@ Jest to prawidłowy sposób testowania ścieżki kryptograficznej bez umieszczan
 **Wniosek:** VGK ma działający eksperymentalny fundament podpisanego wykazu i sprawdzania integralności plików w ścieżce UEFI. Obecny przebieg CI potwierdza tę ścieżkę dla jądra testowego, a nie gotową politykę zaufania i izolacji sterowników. Przed uruchomieniem sterowników PCI trzeba zbudować osobną bramkę dopuszczania sterownika, opartą na produkcyjnym kluczu i jawnej polityce uprawnień.
 
 **Zakres tej tury:** statyczna inspekcja `boot/crypto/manifest.c`, `boot/uefi/uefi_release_verify.c`, `boot/uefi/bootx64.c`, `boot/uefi/uefi_release_verify.h`, `include/vgk_boot_info.h`, `docs/FORMAT_WYKAZU_VGKM.md`, `docs/BEZPIECZENSTWO.md`, `tools/przygotuj_wydanie.py` i `.github/workflows/uefi-stage0.yml`. Nie zmieniano kodu ani testów, nie uruchamiano testów/CI i nie wykonywano prób na sprzęcie.
+
+
+## 17. Walidacja ELF, przydział pamięci i przekazanie sterowania jądru
+
+### 17.1. Ponowna kontrola pliku jądra
+
+Po weryfikacji podpisanego wykazu VGKM ładowacz odnajduje wpis `boot/kernel.elf`. `start_verified_kernel()` ogranicza rozmiar pliku do 64 MiB, przydziela bufor, odczytuje plik ponownie i porównuje jego SHA-256 z wartością z podpisanego wpisu. W ten sposób ponowny odczyt nie opiera się wyłącznie na wcześniejszym sprawdzeniu plików z manifestu.
+
+Dopiero po zgodnym odczycie skrótu wykonywana jest walidacja ELF64. Błąd odczytu, rozmiaru lub skrótu kończy ścieżkę przed załadowaniem segmentów.
+
+### 17.2. Walidacja ELF64
+
+`vgk_elf64_make_load_plan()` sprawdza m.in. sygnaturę i podstawowe pola ELF64, architekturę x86-64, typ wykonywalny, rozmiar i zakres tablicy nagłówków programu, liczbę segmentów, zakresy danych pliku, relację `file_size <= memory_size`, wyrównanie, dozwolone flagi, zakresy adresów oraz nakładanie segmentów i stron. Punkt wejścia musi należeć do segmentu wykonywalnego. Segmenty W+X są odrzucane, a ładowacz wymaga adresów wirtualnych równych fizycznym i zakresu ładowania od 2 MiB do poniżej 1 GiB.
+
+`vgk_elf64_load_image()` nie ufa przekazanemu planowi: odtwarza go ponownie z bajtów ELF i porównuje wszystkie pola każdego segmentu z planem dostarczonym przez wywołującego. Przydziela dokładne zakresy, zeruje pamięć segmentu i kopiuje część plikową; przy późniejszym błędzie zwalnia wcześniejsze przydziały.
+
+### 17.3. Przydział fizyczny i własny stos jądra
+
+Adapter `vgk_uefi_elf_allocate()` używa UEFI `AllocatePages(AllocateAddress)`, wymaga dokładnie żądanego adresu i zwraca mapowanie tożsamościowe. W przypadku nieoczekiwanej zmiany adresu próbuje zwolnić zwrócony zakres i zgłasza błąd. Test jednostkowy sprawdza żądanie dokładnego adresu, błąd firmware i nieoczekiwaną zmianę adresu.
+
+Kod wejściowy `boot/entry_native.S` wyłącza przerwania, czyści kierunek łańcuchowych operacji, ustawia własny stos `vgk_boot_stack_top` i dopiero wtedy wywołuje `vgk_kernel_main`. Ładowacz przekazuje wskaźnik `VGK_BOOT_INFO` w RDI przez most ABI UEFI/System V. Jądro sprawdza protokół przed dalszą inicjalizacją.
+
+Jądro dodatkowo sprawdza, czy cały własny stos mieści się w segmencie zapisywalnym i niewykonywalnym (RW+NX). W przygotowywanych nieaktywnych tablicach stron segmenty ELF otrzymują uprawnienia wynikające z flag segmentów, a obiekty protokołu startowego i znormalizowana mapa pamięci są mapowane jako tylko do odczytu i niewykonywalne.
+
+### 17.4. Kontrola protokołu startowego
+
+`vgk_boot_info_is_valid()` sprawdza wersję i rozmiar struktury, znane flagi, pola zarezerwowane, zakresy i wyrównanie mapy pamięci, zakres jądra, punkt wejścia, pulę tablic stron, liczbę i flagi segmentów, brak nakładania segmentów/stron oraz zgodność punktu wejścia z segmentem wykonywalnym. Weryfikuje również spójność opcjonalnych danych framebuffer, PCI i ACPI oraz zerowanie nieużywanych wpisów.
+
+Walidacja jest wykonywana w ładowaczu przed `ExitBootServices` i ponownie na wejściu do `vgk_kernel_main()`. Po udanym `ExitBootServices` most asemblerowy przekazuje sterowanie bez powrotu do usług firmware. Błąd `ExitBootServices` prowadzi do ograniczonej ścieżki ponawiania; po przekroczeniu limitu ładowacz zatrzymuje procesor.
+
+### 17.5. Ograniczenia i pozostałe punkty do sprawdzenia
+
+- Testy jednostkowe ELF obejmują błędne nagłówki, tablicę programów, segmenty, wyrównanie, zakresy, W+X, punkt wejścia, nakładanie stron, kopiowanie i zerowanie BSS oraz sprzątanie po błędzie przydziału. Nie uruchamiano ich w tej turze.
+- Test integracyjny UEFI manifestu sprawdza poprawny podpis, błędny podpis, zmianę zawartości pliku oraz zatrzymanie przed otwarciem pliku jądra przy nieprawidłowym podpisie. Osobny przebieg QEMU w workflow buduje i uruchamia podpisany obraz testowy; niniejsza inspekcja nie uruchamiała ponownie CI.
+- Nie jest to jeszcze niezależna weryfikacja firmware ani ochrona przed firmware, które świadomie fałszuje odpowiedzi i mapę pamięci. Podpis potwierdza pochodzenie wykazu względem zaufanego klucza; nie czyni firmware zaufanym.
+- Należy w dalszym audycie sprawdzić, czy mapa pamięci firmware i zakresy przydzielonego jądra są wystarczająco powiązane: walidator protokołu sprawdza spójność arytmetyczną i relacje segmentów, natomiast osobna analiza powinna prześledzić, jak normalizacja mapy klasyfikuje wszystkie zakresy segmentów, bufora pliku, stosu i puli stron oraz czy żaden obszar nie jest przypadkowo uznany za pamięć dostępną dla alokatora jądra.
+- Weryfikacja i budowanie nowych tablic stron są odrębnymi etapami. Obecnie jądro przygotowuje nieaktywne tablice; ta inspekcja nie potwierdza przełączenia CR3 ani pełnego egzekwowania nowych uprawnień w działającym systemie.
+
+**Wniosek:** ścieżka od podpisanego wykazu do wejścia w jądro ma kilka niezależnych kontroli: podpis i skrót pliku, walidację ELF, ponowną walidację planu, dokładny przydział stron, kontrolę protokołu startowego oraz własny stos jądra. Jest to mocny fundament etapu rozruchu, ale nie zastępuje walidacji mapy pamięci, testów na sprzęcie ani późniejszego egzekwowania izolacji i uprawnień.
+
+**Zakres tej tury:** statyczna inspekcja `boot/uefi/bootx64.c`, `boot/uefi/elf_loader.c`, `boot/uefi/elf_loader.h`, `boot/uefi/uefi_elf_allocator.c`, `boot/entry_native.S`, `boot/uefi/uefi_kernel_entry.S`, `include/vgk_boot_info.h`, `src/kernel_native.c`, `src/paging.c` oraz odpowiednich testów ELF, alokatora i integracji manifestu. Nie zmieniano kodu ani testów, nie uruchamiano testów/CI i nie wykonywano prób na sprzęcie.
