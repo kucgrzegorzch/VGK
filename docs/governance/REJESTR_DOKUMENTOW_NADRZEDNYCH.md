@@ -31,14 +31,14 @@ Dokument nie udaje dosłownej kopii pierwotnego wykazu tam, gdzie jego tekst nie
 | Główne założenia systemowe VGK | `docs/GLÓWNE_ZAŁOŻENIA_SYSTEMOWE.md`, branch `docs/governance-document-registry`, PR #103 | Kanoniczny punkt odniesienia i miejsce dalszego uzupełniania. |
 | Wstępny szkic 10 zasad | wcześniejsza wersja w PR #80, branch `design/main-system-principles` | Historyczny szkic; nie zastępuje uporządkowanego dokumentu głównego. |
 | Wymagania użytkowe VGK | `docs/WYMAGANIA_UZYTKOWE_VGK.md`, branch `feature/vgk-product-foundation` | Wymagania funkcjonalne i użytkowe; nie jest dokumentem nadrzędnym. |
-| Polityka nadrzędności | PR #89, branch `governance/foundational-assumptions-update-policy` (Draft, otwarty, niescalony); plik nie znajduje się jeszcze w tej gałęzi PR #103 ani w `main`. | Procedura kontroli zmian; przed użyciem odczytać z gałęzi PR #89. Nie traktować odwołania jako pliku już dostępnego w bieżącej gałęzi dokumentacji. |
+| Polityka nadrzędności | Jej pełne wytyczne zostały włączone do rozdziału 11 pliku `docs/GLÓWNE_ZAŁOŻENIA_SYSTEMOWE.md` na branchu `docs/governance-document-registry`. Źródłowy PR #89 (branch `governance/foundational-assumptions-update-policy`) pozostaje Draft, otwarty i niescalony. | Procedura kontroli zmian; rozdział 11 dokumentu głównego jest bieżącym miejscem odczytu wytycznych w tej gałęzi. Włączenie treści nie oznacza wdrożenia automatycznych zabezpieczeń. |
 | Test IOS | `docs/INTELIGENTNY_OPIEKUN_TEST_DWÓCH_PYTAŃ.md`, branch `docs/intelligent-guardian-two-question-test` | Szczegółowa dokumentacja testu pierwszego uruchomienia. |
 
 ## 4. Procedura przed pracą nad VGK
 
 1. Odczytać ten rejestr.
 2. Odczytać `docs/GLÓWNE_ZAŁOŻENIA_SYSTEMOWE.md` z aktualnej gałęzi roboczej.
-3. Odczytać powiązaną politykę nadrzędności, jeśli zakres zmiany jej dotyczy.
+3. Odczytać rozdział 11 dokumentu głównego, zawierający politykę nadrzędności, jeśli zakres zmiany jej dotyczy.
 4. W opisie PR wskazać wersję dokumentu i konkretne założenia, które sprawdzono.
 5. Jeżeli treść odpowiedniego założenia jest niepełna lub niepewna, jawnie to odnotować i nie deklarować pełnej zgodności.
 6. Rozdzielać zatwierdzenie wymagania od jego implementacji, integracji, testów i potwierdzenia na sprzęcie.
