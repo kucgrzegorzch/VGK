@@ -138,3 +138,23 @@ Odczytano i porównano:
 - `boot/uefi/bootx64.c` ze zintegrowanego commitu.
 
 Wniosek o zachowaniu po przekroczeniu pojemności opiera się na zintegrowanym commicie `f6c29fc6a59f2f1e60798b984906cb4b2f85e34d`, nie na samym head gałęzi PR #105. Nie uruchamiano w tej turze nowych testów CI ani testów na fizycznym komputerze.
+
+## 8. Uzupełnienie audytu — testy BDF i kontrakt danych wyjściowych
+
+### 8.1. Walidacja wartości zwracanych przez GetLocation
+
+Kod odrzuca wartości poza zakresem: segment większy niż 16 bitów, magistrala większa niż 8 bitów, urządzenie większe niż 31 oraz funkcja większa niż 7. Wartości są sprawdzane przed rzutowaniem do węższych typów, co zapobiega cichym obcięciom wartości.
+
+Obecny mock `GetLocation` zwraca wyłącznie poprawne dane. Nie ma testów dla statusu błędu tej funkcji ani dla każdego z czterech przekroczeń zakresu. Należy dodać osobne przypadki, aby każda granica była sprawdzona niezależnie.
+
+### 8.2. Zachowanie struktury wyjściowej przy błędzie
+
+`vgk_uefi_pci_read_identity()` buduje lokalną strukturę tymczasową i przypisuje ją do `*out` dopiero po pomyślnym odczycie, lokalizacji i walidacji. Z kodu wynika zatem, że błędna ścieżka nie powinna częściowo nadpisywać struktury wyjściowej. Warto potwierdzić tę właściwość testami: przed wywołaniem wypełnić `out` rozpoznawalnym wzorcem, wymusić błąd odczytu i błąd `GetLocation`, a następnie sprawdzić, czy cały obiekt pozostał niezmieniony.
+
+### 8.3. Licznik przy błędnych argumentach enumeratora
+
+Wcześniejsza uwaga o liczniku wyjściowym jest potwierdzona w kodzie: `if (!count || !bs || ...)` następuje przed `*count = 0`. Jeżeli `count` nie jest pusty, lecz inny argument jest nieprawidłowy, licznik zachowuje wartość wejściową. Kontrakt nagłówka opisuje zero licznika dla błędu zwalniania firmware, ale nie obiecuje wyzerowania dla wszystkich błędów argumentów. Nie jest to niezgodność z obecnym opisem API, lecz niejednoznaczność i ryzyko po stronie wywołującego. Rekomendacja: ujednolicić kontrakt tak, by po sprawdzeniu `count != NULL` licznik był zerowany przed pozostałą walidacją; dodać testy dla błędnego `bs`, brakujących funkcji usługi i `cap > 0` z `out == NULL`.
+
+### 8.4. Zakres i ograniczenia
+
+W tej turze ponownie odczytano zintegrowane wersje `boot/uefi/uefi_pci.c`, `boot/uefi/uefi_pci.h`, `boot/uefi/uefi_services.h` i `tests/test_uefi_pci.c`. Nie uruchamiano nowych testów. Wnioski o brakujących testach dotyczą widocznego kodu testowego; nie są twierdzeniem, że nie istnieją żadne dodatkowe testy poza sprawdzonym zakresem.
