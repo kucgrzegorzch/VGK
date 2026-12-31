@@ -216,3 +216,70 @@ Ostatni przypadek jest objęty testem. Brakuje natomiast testów liczby wywoła�
 - Nie zmieniono kodu ani testów.
 - Nie uruchamiano nowego CI w tej turze.
 - Zmiana klasyfikacji `EFI_NOT_FOUND` pozostaje propozycją do decyzji właściciela.
+
+
+## 11. Przepływ statusu PCI z UEFI do jądra — diagnostyka pustego wyniku i błędów
+
+### 11.1. Zachowanie bootloadera
+
+W `boot/uefi/bootx64.c` wynik `vgk_uefi_pci_enumerate()` jest mapowany następująco:
+
+- `OK` i `CAPACITY`: ustawiana jest flaga `VGK_BOOT_FLAG_PCI`, licznik i rozmiar wpisu; przy `CAPACITY` dodatkowo ustawiana jest flaga `VGK_BOOT_FLAG_PCI_TRUNCATED`;
+- `INCOMPLETE`: tablica urządzeń jest zerowana, licznik i rozmiar wpisu są zerowane, ustawiana jest flaga `VGK_BOOT_FLAG_PCI_INCOMPLETE`;
+- `FIRMWARE_ERROR` i inne nieobsłużone wyniki: nie jest ustawiana żadna z powyższych flag.
+
+Enumeracja PCI jest opisana w kodzie jako diagnostyczna i jej niepowodzenie nie blokuje uruchomienia jądra. To właściwie oddziela diagnostykę PCI od warunku uruchomienia systemu.
+
+### 11.2. Zachowanie walidatora protokołu startowego
+
+`vgk_boot_info_is_valid()` dopuszcza:
+- kompletną listę z flagą `PCI`, również z liczbą wpisów równą zero;
+- stan `PCI_INCOMPLETE` bez flagi `PCI`, bez flagi `PCI_TRUNCATED` i bez jakichkolwiek danych częściowej listy;
+- brak flag PCI przy zerowym liczniku, zerowym rozmiarze wpisu i wyzerowanej tablicy.
+
+Walidator odrzuca połączenie `PCI` z `PCI_INCOMPLETE` oraz połączenie `PCI_INCOMPLETE` z `PCI_TRUNCATED`. Testy protokołu obejmują poprawny inwentarz, niekompletną enumerację bez listy, sprzeczne flagi i niezerowe dane przy niekompletnej enumeracji.
+
+### 11.3. Niejednoznaczność komunikatów jądra
+
+W `src/kernel_native.c`:
+- flaga `PCI` powoduje komunikat o otrzymaniu inwentarza PCI;
+- brak flagi `PCI` powoduje komunikat, że firmware nie udostępniło kompletnego inwentarza;
+- flaga `PCI_INCOMPLETE` powoduje dodatkowy komunikat, że częściowa lista została odrzucona.
+
+W konsekwencji:
+1. poprawny pusty wynik oznaczony flagą `PCI` i licznikiem zero jest komunikowany tak samo jak inwentarz zawierający urządzenia;
+2. `FIRMWARE_ERROR`, w tym obecnie `EFI_NOT_FOUND`, nie ma osobnego znacznika diagnostycznego i trafia do ogólnego komunikatu o braku kompletnego inwentarza;
+3. brak protokołu/usługi PCI i błąd samej enumeracji również nie są odróżniane w protokole startowym;
+4. jawna flaga `PCI_INCOMPLETE` jest jedynym z tych stanów, który jądro rozpoznaje osobnym komunikatem.
+
+To jest ograniczenie diagnostyczne, nie dowód błędnego działania samego mechanizmu startu. Protokół startowy zachowuje bezpieczną zasadę: przy niekompletnej enumeracji nie publikuje częściowej listy.
+
+### 11.4. Zalecenie projektowe
+
+Przed zmianą kodu należy ustalić model stanów PCI w protokole startowym. Minimalnie powinien on rozróżniać:
+- pełny inwentarz z co najmniej jednym urządzeniem;
+- poprawny pusty wynik / brak dopasowanych uchwytów;
+- inwentarz niekompletny, którego częściowe dane odrzucono;
+- błąd usługi firmware uniemożliwiający uzyskanie wiarygodnego wyniku;
+- ewentualnie brak dostępnej usługi/protokołu PCI.
+
+Nie należy automatycznie utożsamiać `EFI_NOT_FOUND` z fizycznym brakiem urządzeń. Oznacza ono brak uchwytów spełniających kryteria usługi UEFI. Jeśli zostanie dodany osobny status lub flaga, trzeba zaktualizować wspólnie: definicje flag i walidator protokołu, bootloader, komunikaty jądra oraz testy protokołu i ścieżki UEFI. Należy zachować zgodność wersji i jawnie ustalić zachowanie dla firmware BIOS.
+
+### 11.5. Zalecane testy integracyjne
+
+1. Poprawny pusty wynik: sprawdzić licznik zero, rozmiar wpisu i komunikat jądra; komunikat nie powinien sugerować, że wykryto urządzenia.
+2. `EFI_NOT_FOUND`: sprawdzić jednoznaczny status pustego wyniku albo jawnie uzgodniony status diagnostyczny.
+3. Błąd usługi UEFI: potwierdzić, że system kontynuuje start, a diagnostyka odróżnia ten stan od pustego wyniku.
+4. `INCOMPLETE`: potwierdzić wyzerowanie wszystkich wpisów, ustawienie wyłącznie flagi niekompletności i właściwy komunikat jądra.
+5. `CAPACITY`: potwierdzić zachowanie maksymalnej liczby wpisów i flagi obcięcia.
+6. Firmware BIOS: sprawdzić, czy brak inwentarza PCI ma zdefiniowaną, spójną interpretację i nie jest mylony z błędem UEFI.
+
+### 11.6. Status weryfikacji
+
+- Prześledzono statycznie mapowanie statusów w `bootx64.c`, walidację w `vgk_boot_info.h` i komunikaty w `kernel_native.c`.
+- Potwierdzono, że walidator dopuszcza pusty inwentarz oznaczony flagą `PCI`.
+- Potwierdzono, że błąd enumeracji nie blokuje startu jądra.
+- Zidentyfikowano niejednoznaczność komunikatów dla pustego inwentarza i błędów firmware.
+- Nie zmieniono kodu, protokołu startowego ani testów.
+- Nie uruchamiano testów ani nowego CI w tej turze.
+- Rozszerzenie protokołu i zmiana komunikatów pozostają propozycją do decyzji właściciela.
