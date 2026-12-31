@@ -393,3 +393,37 @@ Podstawowy framebuffer GOP musi pozostać niezależną ścieżką obrazu awaryjn
 - Nie zmieniono kodu, testów ani konfiguracji CI.
 - Nie uruchamiano testów ani nowego CI w tej turze.
 - Wszystkie dalsze elementy menedżera urządzeń i sterowników pozostają pracą projektową lub do wykonania.
+
+
+## 14. Szczegółowa kontrola wzorca mapowania MMIO i skutków błędu
+
+### 14.1. Co rzeczywiście robi wspólny mechanizm mapowania
+
+W plikach `include/vgk_paging.h` i `src/paging.c` znajduje się funkcja `vgk_paging_map_mmio_uc()`. Przekazuje ona mapowanie do `vgk_paging_map_range()` z uprawnieniami zapisu oraz atrybutami PCD+PWT. Wpis liścia jest nieobecny jako wykonywalny (NX), a brak bitu użytkownika oznacza mapowanie nadzorcy. Test `tests/test_paging.c` sprawdza te właściwości oraz ponowne, identyczne mapowanie.
+
+Mechanizm sprawdza wyrównanie i zakres adresów, kanoniczność adresu wirtualnego, maskę adresów fizycznych, niedozwolone W+X oraz zgodność aliasów tego samego fizycznego obszaru. W szczególności nie pozwala utworzyć konfliktującego aliasu o innych atrybutach pamięci ani aliasu łamiącego zasady W^X.
+
+### 14.2. Wzorzec APIC jest ograniczony do danych ACPI/CPU
+
+`src/apic_mapping.c` buduje listę zakresów na podstawie stanu CPU/APIC i danych MADT. Sprawdza limit adresu fizycznego oraz pokrycie każdej strony przez pojedynczy deskryptor mapy firmware typu MMIO lub RESERVED. Odrzuca zwykłą pamięć RAM, nakładające się deskryptory i próbę zastąpienia jednego pełnego deskryptora dwoma sąsiadującymi fragmentami.
+
+Test `tests/test_apic_mapping.c` obejmuje m.in. zgodność baz LAPIC z MADT, wariant x2APIC, obsługę granicy 32-bitowego adresu fizycznego, brak wymaganej obsługi UC/NX, niezgodną metadane puli tablic stron, zakres poza limitem fizycznym, RAM zamiast MMIO/RESERVED, nakładanie i fragmentację deskryptorów oraz konflikt aliasu cacheable.
+
+To nadal nie jest uniwersalny walidator BAR. Źródłem zakresów są struktury ACPI/CPU dotyczące APIC, a nie przestrzeń konfiguracyjna konkretnego urządzenia PCI. Nie należy przekazywać do tej funkcji arbitralnych zakresów BAR ani traktować pozytywnego wyniku jako autoryzacji sterownika.
+
+### 14.3. Ważna właściwość: błąd może pozostawić częściowe mapowania
+
+`vgk_paging_map_range()` mapuje strony kolejno. Jeżeli późniejsza strona zwróci błąd, wcześniejsze wpisy mogą już istnieć w nieaktywnych tablicach. Komentarze w implementacji i nagłówku jawnie wymagają wtedy odrzucenia całego zestawu tablic stron.
+
+Test `tests/test_apic_mapping.c` sprawdza konkretny przypadek: mapowanie strony LAPIC powiedzie się, a późniejszy konflikt aliasu IOAPIC powoduje błąd. Wynikowy plan nie jest publikowany (licznik pozostaje zerowy, rekordy wyjściowe wyczyszczone), ale tablice stron zawierają już wcześniejsze mapowanie. Test potwierdza, że zestaw jest częściowo zmieniony i musi zostać odrzucony przez wywołującego.
+
+To jawny kontrakt, a nie dowód, że tablice pozostają niezmienione po błędzie. Przyszły menedżer urządzeń musi więc albo zachować taki sam wymóg odrzucenia całej nieaktywnej przestrzeni mapowań po błędzie, albo zaprojektować transakcyjny mechanizm przygotowania i zatwierdzania mapowań. Nie wolno kontynuować pracy na częściowo zmienionych tablicach tak, jakby operacja była atomowa.
+
+### 14.4. Granice obecnego stanu
+
+- Mapowania APIC są przygotowywane w nieaktywnych tablicach stron; badany interfejs nie aktywuje CR3 i nie programuje rejestrów urządzeń.
+- Helper MMIO ustawia atrybuty mapowania, ale nie odczytuje ani nie waliduje BAR PCI.
+- Nie znaleziono w tym zakresie kontrolera DMA/IOMMU ani modelu uprawnień sterownika.
+- Testy źródłowe pokazują zamierzone przypadki i kontrakty, ale w tej turze nie uruchamiano testów ani CI.
+
+**Wniosek:** VGK ma użyteczny, defensywny fundament do przygotowania nieaktywnych mapowań MMIO oraz testy negatywne dla wzorca APIC. Nie ma jeszcze kompletnego, ogólnego i bezpiecznego mechanizmu przydzielania zasobów PCI sterownikom. Przed wykorzystaniem podobnego kodu dla BAR trzeba określić walidację BAR, konflikty z mapą pamięci, cache attributes, aliasy, atomowość/wycofanie mapowań oraz uprawnienia właściciela zasobu.
