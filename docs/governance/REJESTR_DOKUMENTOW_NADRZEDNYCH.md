@@ -31,7 +31,7 @@ Dokument nie udaje dosłownej kopii pierwotnego wykazu tam, gdzie jego tekst nie
 | Główne założenia systemowe VGK | `docs/GLÓWNE_ZAŁOŻENIA_SYSTEMOWE.md`, branch `docs/governance-document-registry`, PR #103 | Kanoniczny punkt odniesienia i miejsce dalszego uzupełniania. |
 | Wstępny szkic 10 zasad | wcześniejsza wersja w PR #80, branch `design/main-system-principles` | Historyczny szkic; nie zastępuje uporządkowanego dokumentu głównego. |
 | Wymagania użytkowe VGK | `docs/WYMAGANIA_UZYTKOWE_VGK.md`, branch `feature/vgk-product-foundation` | Wymagania funkcjonalne i użytkowe; nie jest dokumentem nadrzędnym. |
-| Polityka nadrzędności | `docs/governance/foundational-assumptions-update-policy.md`, PR #89 | Procedura kontroli zmian; nie zawiera całego wykazu założeń. |
+| Polityka nadrzędności | PR #89, branch `governance/foundational-assumptions-update-policy` (Draft, otwarty, niescalony); plik nie znajduje się jeszcze w tej gałęzi PR #103 ani w `main`. | Procedura kontroli zmian; przed użyciem odczytać z gałęzi PR #89. Nie traktować odwołania jako pliku już dostępnego w bieżącej gałęzi dokumentacji. |
 | Test IOS | `docs/INTELIGENTNY_OPIEKUN_TEST_DWÓCH_PYTAŃ.md`, branch `docs/intelligent-guardian-two-question-test` | Szczegółowa dokumentacja testu pierwszego uruchomienia. |
 
 ## 4. Procedura przed pracą nad VGK
