@@ -158,3 +158,61 @@ Wcześniejsza uwaga o liczniku wyjściowym jest potwierdzona w kodzie: `if (!cou
 ### 8.4. Zakres i ograniczenia
 
 W tej turze ponownie odczytano zintegrowane wersje `boot/uefi/uefi_pci.c`, `boot/uefi/uefi_pci.h`, `boot/uefi/uefi_services.h` i `tests/test_uefi_pci.c`. Nie uruchamiano nowych testów. Wnioski o brakujących testach dotyczą widocznego kodu testowego; nie są twierdzeniem, że nie istnieją żadne dodatkowe testy poza sprawdzonym zakresem.
+
+
+## 9. Uzupełnienie audytu — LocateHandleBuffer i brak uchwytów
+
+### 9.1. Kontrakt UEFI dla braku dopasowań
+
+Specyfikacja UEFI 2.10 Errata A, sekcja 7.3.15, opisuje `LocateHandleBuffer()` jako usługę zwracającą tablicę uchwytów obsługujących wskazany protokół. Gdy nie ma uchwytów spełniających kryteria, zwracany jest status `EFI_NOT_FOUND`. Przy sukcesie zwracana jest tablica oraz liczba uchwytów; bufor jest alokowany z puli i należy go zwolnić przez `FreePool()`.
+
+Źródło: [UEFI Specification 2.10 Errata A — LocateHandleBuffer](https://uefi.org/specs/UEFI/2.10_A/07_Services_Boot_Services.html) (sekcja 7.3.15).
+
+### 9.2. Różnica w aktualnej obsłudze VGK
+
+W `vgk_uefi_pci_enumerate()` każdy status z ustawionym bitem błędu, w tym `EFI_NOT_FOUND`, powoduje natychmiastowy zwrot `VGK_UEFI_PCI_ENUMERATE_FIRMWARE_ERROR`.
+
+W efekcie brak uchwytów obsługujących PCI I/O jest raportowany tak samo jak poważniejszy błąd usługi (np. brak zasobów). To zaciera diagnostyczną różnicę między brakiem udostępnionego inwentarza a awarią firmware. Sam `EFI_NOT_FOUND` nie dowodzi, że w komputerze fizycznie nie ma urządzeń PCI; oznacza jedynie, że usługa nie znalazła pasujących uchwytów.
+
+**Zalecenie do rozważenia:** obsłużyć `EFI_NOT_FOUND` osobno jako pusty inwentarz / brak uchwytów PCI udostępnionych przez firmware, z licznikiem równym zero. Można wykorzystać osobny status diagnostyczny albo uzgodnić, że jest to poprawny pusty wynik `OK`. Wybór powinien być spójny z protokołem startowym i komunikatami jądra. Pozostałe statusy błędów nadal powinny być traktowane jako błędy firmware.
+
+### 9.3. Rozbieżność testów z kontraktem UEFI
+
+Mock `mock_locate()` w `tests/test_uefi_pci.c` zwraca obecnie wyłącznie sukces z tablicą dwóch lub trzech uchwytów. Nie ma przypadków:
+- `EFI_NOT_FOUND` i brak przydzielonego bufora;
+- `EFI_OUT_OF_RESOURCES`;
+- innego statusu błędu `LocateHandleBuffer()`;
+- sukcesu z zerową liczbą uchwytów;
+- sukcesu z dodatnią liczbą uchwytów i pustym wskaźnikiem bufora;
+- sukcesu z zerową liczbą uchwytów, ale niepustym buforem, który nadal wymaga zwolnienia.
+
+Specyfikacja określa `EFI_SUCCESS` jako zwrot tablicy uchwytów i liczby uchwytów, a `EFI_NOT_FOUND` jako brak dopasowań. Zatem sukces z zerową liczbą uchwytów jest co najmniej przypadkiem nietypowym względem opisanego kontraktu i powinien zostać jawnie rozstrzygnięty, a nie pozostawiony bez testu.
+
+### 9.4. Zwolnienie bufora i ścieżki błędów
+
+W obecnym kodzie:
+- po sukcesie z niepustym `handles` pętla kończy się przed pojedynczym wywołaniem `FreePool()`;
+- gdy `n > 0` i `handles == NULL`, funkcja zwraca błąd bez próby zwolnienia, ponieważ nie ma wskaźnika bufora;
+- po statusie błędu `LocateHandleBuffer()` funkcja zwraca od razu i nie próbuje zwalniać wskaźnika wyjściowego;
+- błąd `FreePool()` jest propagowany jako `FIRMWARE_ERROR`, a zachowane rekordy są zerowane i licznik ustawiany na zero.
+
+Ostatni przypadek jest objęty testem. Brakuje natomiast testów liczby wywołań `FreePool()` dla pustej listy i błędów `LocateHandleBuffer()`. Nie należy wywoływać `FreePool()` na wskaźniku wyjściowym po nieudanym `LocateHandleBuffer()`, chyba że specyfikacja lub wiarygodny kontrakt danej implementacji jednoznacznie gwarantuje, że zwrócony wskaźnik jest prawidłowo zaalokowany mimo błędu.
+
+### 9.5. Zalecane testy uzupełniające
+
+1. `EFI_NOT_FOUND`: wynik pusty o jasno zdefiniowanym statusie, licznik zero, brak wywołania `FreePool()`.
+2. `EFI_OUT_OF_RESOURCES`: błąd firmware, licznik zero, brak użycia danych wyjściowych.
+3. Ogólny błąd usługi: taki sam bezpieczny kontrakt jak wyżej.
+4. Sukces z `n > 0` i `handles == NULL`: błąd kontraktu firmware, licznik zero.
+5. Sukces z `n == 0` i `handles == NULL`: zachowanie jawnie ustalone i przetestowane.
+6. Sukces z `n == 0` i `handles != NULL`: jeśli taki przypadek jest dopuszczany defensywnie, bufor musi zostać zwolniony dokładnie raz.
+7. Dla każdej ścieżki sprawdzić, że `FreePool()` nie jest wywoływane więcej niż raz i że żaden częściowy inwentarz nie jest publikowany po błędzie krytycznym.
+
+## 10. Aktualny status audytu
+
+- Rozpoznano różnicę między `EFI_NOT_FOUND` a pozostałymi błędami `LocateHandleBuffer()`.
+- Zidentyfikowano brak testów pustego wyniku i błędów tej usługi.
+- Potwierdzono, że po sukcesie z niepustym buforem kod wywołuje `FreePool()` w jednym miejscu, a błąd zwolnienia unieważnia wynik.
+- Nie zmieniono kodu ani testów.
+- Nie uruchamiano nowego CI w tej turze.
+- Zmiana klasyfikacji `EFI_NOT_FOUND` pozostaje propozycją do decyzji właściciela.
