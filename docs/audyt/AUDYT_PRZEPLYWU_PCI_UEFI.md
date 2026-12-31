@@ -283,3 +283,52 @@ Nie należy automatycznie utożsamiać `EFI_NOT_FOUND` z fizycznym brakiem urzą
 - Nie zmieniono kodu, protokołu startowego ani testów.
 - Nie uruchamiano testów ani nowego CI w tej turze.
 - Rozszerzenie protokołu i zmiana komunikatów pozostają propozycją do decyzji właściciela.
+
+
+## 12. Wykorzystanie inwentarza PCI przez jądro i granica między wykrywaniem a sterowaniem
+
+### 12.1. Sprawdzone miejsca użycia
+
+W sprawdzonym drzewie repozytorium dla zintegrowanego zakresu PR #104 i #105 przejrzano:
+- `src/kernel_native.c`;
+- `src/pci.c` i `include/vgk_pci.h`;
+- `tests/test_pci.c`;
+- `docs/PLAN_WYKRYWANIA_PCI.md`;
+- strukturę plików repozytorium oraz odwołania do pól i funkcji PCI w tych plikach.
+
+W `src/kernel_native.c` pola `pci_devices` i `pci_device_count` nie są wykorzystywane do wyboru ani uruchamiania sterowników. Jądro sprawdza flagi PCI wyłącznie w celu wypisania komunikatów diagnostycznych. W tym pliku nie znaleziono odczytu BAR, mapowania MMIO, konfiguracji DMA, MSI/MSI-X ani operacji zapisu do przestrzeni konfiguracyjnej PCI.
+
+### 12.2. Funkcje warstwy PCI
+
+`src/pci.c` zawiera obecnie dwie funkcje czysto obliczeniowe:
+- `vgk_pci_device_is_valid()` — waliduje wskaźnik rekordu, zakres numeru urządzenia i funkcji oraz odrzuca Vendor ID `0xFFFF`;
+- `vgk_pci_classify()` — przypisuje kategorię na podstawie standardowych pól klasy i podklasy.
+
+Funkcje te nie wykonują operacji wejścia/wyjścia, nie odczytują rejestrów urządzeń, nie mapują pamięci i nie uruchamiają sterowników. W badanym zakresie nie znaleziono wywołania `vgk_pci_classify()` z kodu jądra, które mogłoby na podstawie inwentarza podjąć decyzję sprzętową.
+
+### 12.3. Znaczenie dla bezpieczeństwa
+
+Na obecnym etapie inwentarz PCI jest informacją opisową. Nawet lista ograniczona flagą `PCI_TRUNCATED` nie powoduje w badanym kodzie pominięcia sterownika, wyboru urządzenia ani zmiany konfiguracji sprzętu. Flaga `PCI_INCOMPLETE` powoduje odrzucenie częściowej listy przez bootloader, a jądro tylko zgłasza ten stan.
+
+To zgodne z zasadą z `docs/PLAN_WYKRYWANIA_PCI.md`: inwentaryzacja ma być oddzielona od decyzji o uruchomieniu sterownika; pierwszy etap ogranicza się do odczytu identyfikatorów i klas, bez zapisu konfiguracji, BAR, DMA i mapowania pamięci urządzeń.
+
+### 12.4. Granice tego wniosku
+
+Wniosek dotyczy przejrzanego drzewa i wskazanego zakresu commitów, a nie wszystkich przyszłych zmian VGK. Nie jest to dowód, że w całym repozytorium lub w innych gałęziach nie istnieje kod eksperymentalny. W szczególności późniejsze dodanie menedżera urządzeń, sterowników lub dostępu do PCI Express wymaga ponownego audytu przepływu danych i uprawnień.
+
+Sama obecność poprawnego rekordu PCI nie może być traktowana jako uwierzytelnienie urządzenia. Dane pochodzą z firmware UEFI; klasyfikacja jest opisowa i nie stanowi podstawy zaufania ani zgody na wykonywanie kodu sterownika.
+
+### 12.5. Zalecenia przed kolejnym etapem
+
+1. Zachować rozdział między enumeracją a uruchamianiem sterowników.
+2. Przed pierwszym użyciem inwentarza do decyzji sprzętowej opracować osobny kontrakt menedżera urządzeń i model zaufania do źródła danych.
+3. Dla każdej przyszłej operacji BAR/MMIO, DMA, MSI/MSI-X i PCIe capabilities przeprowadzić osobny przegląd bezpieczeństwa i testy negatywne.
+4. Nie traktować klasyfikacji PCI ani identyfikatora producenta/urządzenia jako wystarczającej podstawy do automatycznego załadowania sterownika.
+
+### 12.6. Status weryfikacji
+
+- W przejrzanym `kernel_native.c` znaleziono wyłącznie użycie flag PCI do komunikatów diagnostycznych.
+- Funkcje `vgk_pci_device_is_valid()` i `vgk_pci_classify()` są funkcjami programowymi, bez bezpośredniego dostępu do sprzętu.
+- Dokument planu PCI deklaruje separację inwentaryzacji od uruchamiania sterowników i wyłączenie BAR/MMIO/DMA na tym etapie.
+- Nie znaleziono w sprawdzonym zakresie użycia inwentarza do sterowania sprzętem.
+- Nie zmieniono kodu ani testów; nie uruchamiano testów ani CI w tej turze.
