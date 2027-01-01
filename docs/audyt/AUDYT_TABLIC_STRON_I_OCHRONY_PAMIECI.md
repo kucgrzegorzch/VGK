@@ -297,3 +297,64 @@ Nie wprowadzać kodu aktywacji i nie zmieniać rejestrów kontrolnych w ramach t
 ## 14. Kontrola zgodności dokumentacyjnej — uzupełnienie
 
 Uzupełnienie punktów 12–13 nie zmienia kodu, kontraktu startowego ani wymagań nadrzędnych. Doprecyzowuje jedynie zakres mapowania istniejącego budowniczego i wyraźnie oddziela potwierdzenie statyczne od warunków nieudowodnionych. Zachowano zasadę, że aktywacja CR3 wymaga osobnego projektu, testów i zgody właściciela. Nie stwierdza się pełnej zgodności implementacji VGK z całym dokumentem głównych założeń na podstawie tego audytu.
+
+
+## 15. Tworzenie planu ładowania ELF i walidacja segmentów
+
+### 15.1. Walidacja nagłówka i tablicy programów
+
+W `boot/uefi/elf_loader.c` funkcja `vgk_elf64_make_load_plan()` sprawdza format ELF64 little-endian, wersję, typ wykonywalny, architekturę x86-64, rozmiar nagłówka i wpisu nagłówka programu. Weryfikuje także granice tablicy nagłówków względem rozmiaru wczytanego pliku oraz ogranicza liczbę segmentów do `VGK_ELF_MAX_LOAD_SEGMENTS`.
+
+Dla segmentów `PT_LOAD` sprawdzane są m.in. relacje `p_filesz <= p_memsz`, granice danych w pliku, niezerowy rozmiar pamięci, zgodność adresu wirtualnego z fizycznym, dozwolone flagi R/W/X, brak W+X, wyrównanie adresu fizycznego do strony, ograniczone okno adresów oraz brak nakładania segmentów. Dodatkowo odrzucane są segmenty, które dzieliłyby stronę z innym segmentem, ponieważ UEFI przydziela całe strony.
+
+Adres wejścia musi należeć do segmentu wykonywalnego. Wniosek: plan ładowania nie jest tworzony na podstawie samych niezweryfikowanych pól; jego zakres i prawa są ograniczone przed alokacją.
+
+### 15.2. Ponowna walidacja planu przed ładowaniem
+
+Funkcja `vgk_elf64_load_image()` ponownie buduje plan z obrazu ELF i porównuje z planem dostarczonym przez wywołującego: adres wejścia, liczbę segmentów oraz offset, adres fizyczny, rozmiary, wyrównanie i flagi każdego segmentu. Odrzuca rozbieżność. Ogranicza to ryzyko użycia zmodyfikowanego lub ręcznie skonstruowanego planu.
+
+Dla każdego segmentu oblicza liczbę stron po zaokrągleniu `p_memsz` w górę do strony, prosi alokator o dokładny zakres fizyczny, zeruje całe `p_memsz`, a następnie kopiuje `p_filesz`. W ten sposób końcówka BSS jest zerowana, a zakres pamięci ładowany i później mapowany ma tę samą długość `p_memsz`.
+
+### 15.3. Dokładna alokacja fizyczna
+
+`boot/uefi/uefi_elf_allocator.c` używa żądania UEFI `AllocateAddress` i sprawdza, czy firmware zwrócił dokładnie żądany adres. Zwrócony wskaźnik jest adresem identity-accessible w środowisku UEFI x64 przed zmianą mapy wirtualnej. Nie jest akceptowana alokacja pod innym adresem.
+
+### 15.4. Granica tego potwierdzenia
+
+Kod ładowacza dowodzi statycznie, że plan segmentów, alokowane zakresy i późniejsze wpisy `VGK_BOOT_INFO.kernel_segments[]` pochodzą z tego samego, ponownie zweryfikowanego planu. Nie dowodzi to jeszcze, że konkretny zbudowany obraz ELF przeszedł te kontrole w uruchomionym CI lub teście — w tej sesji nie uruchamiano kompilacji ani testów.
+
+## 16. Przekazanie segmentów do VGK_BOOT_INFO
+
+W `boot/uefi/bootx64.c` po udanym załadowaniu obrazu wyznaczane są minimalny i maksymalny adres fizyczny segmentów. Następnie:
+- `kernel_physical_base` otrzymuje najmniejszy adres segmentu;
+- `kernel_size` otrzymuje zakres obejmujący od minimum do maksimum (może zawierać luki między segmentami);
+- `kernel_entry` otrzymuje zweryfikowany adres wejścia z planu;
+- `kernel_segment_count` otrzymuje liczbę segmentów planu;
+- każdy wpis `kernel_segments[i]` otrzymuje dokładnie `physical_address`, `memory_size` i flagi z odpowiedniego segmentu planu.
+
+Walidator `vgk_boot_info_is_valid()` ponownie sprawdza liczbę wpisów, wyrównanie, flagi, brak W+X, przepełnienia, przynależność segmentów do obwiedni jądra, brak nakładania stron oraz obecność adresu wejścia w segmencie wykonywalnym. Wpisy nieużywane muszą być wyzerowane.
+
+Wniosek: istnieje spójny statyczny łańcuch danych: zweryfikowany ELF → ponownie zweryfikowany plan → dokładna alokacja i załadowanie `p_memsz` → skopiowanie parametrów segmentów do protokołu startowego → ponowna walidacja protokołu → mapowanie segmentów przez jądro.
+
+## 17. Zaktualizowana ocena pewności
+
+### Potwierdzone na podstawie kodu
+
+1. Metadane segmentów przekazywane w `VGK_BOOT_INFO` są kopiowane z planu ELF, a nie odtwarzane niezależnie z przybliżonych granic.
+2. Ładowacz ponownie waliduje plan przed użyciem i sprawdza zgodność wszystkich pól segmentów.
+3. Dla każdego segmentu alokuje dokładny adres fizyczny, zeruje `p_memsz` i kopiuje `p_filesz`.
+4. Protokół startowy waliduje przekazane zakresy i prawa, w tym brak W+X i nakładania stron.
+5. Nowy budowniczy tablic stron używa tych samych adresów i długości `memory_size` przekazanych w protokole.
+
+### Nadal niepotwierdzone wykonawczo lub poza zakresem źródeł
+
+1. Nie uruchomiono testu na rzeczywistym wynikowym ELF w tej sesji; nie potwierdzono aktualnego zestawu segmentów z konkretnego artefaktu.
+2. Nie sprawdzono fizycznego zachowania UEFI `AllocateAddress` na sprzęcie ani w nowym uruchomieniu QEMU.
+3. Nie przeprowadzono porównania aktywnej mapy firmware z nową mapą ani próby przełączenia CR3.
+4. Nie dowiedziono pełnej obsługi NMI/MCE, polityki TLB/PCID/PGE ani warunku CR0.WP=1 w ścieżce aktywacji.
+
+**Wniosek:** łańcuch przekazywania metadanych segmentów ELF jest spójny w badanym kodzie. To wzmacnia statyczne uzasadnienie, że nowa mapa obejmuje zakresy segmentów jądra, ale nie zmienia wcześniejszej decyzji: VGK nie jest jeszcze gotowy do aktywacji nowego CR3.
+
+## 18. Kontrola zgodności dokumentacyjnej — uzupełnienie
+
+Rozdziały 15–17 dokumentują istniejącą walidację ELF i przepływ metadanych. Nie wprowadzają zmian w kodzie ani nie rozszerzają zakresu autoryzacji. Rozróżniają dowód wynikający z przeglądu źródeł od dowodu wykonawczego. Nie zastępują obowiązkowej kontroli zgodności każdej przyszłej zmiany z pełnym dokumentem „Główne założenia systemowe VGK”.
