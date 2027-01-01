@@ -2773,3 +2773,159 @@ Rozdział dokumentuje stan kodu i wymagania przyszłego sterownika. Nie dodaje j
 Aktualny VGK potrafi przygotować i walidować wybrane mapowania APIC, ale nie ma jeszcze sprawdzonego sterownika ACPI do zarządzania zasilaniem ani jawnego interfejsu restartu i wyłączenia. Prefiks UEFI Boot Services nie obejmuje Runtime Services/ResetSystem. Porty I/O obecne w jądrze są używane do komunikacji szeregowej, a nie do zarządzania energią.
 
 Kolejny właściwy etap to pełna walidacja FADT i plan dostępu do rejestrów bez zapisu. Dopiero po testach i zatwierdzeniu osobno można wdrażać kontrolowane operacje zasilania. Nie zmieniono kodu, protokołu, ABI ani testów.
+
+
+## 38. Przygotowanie IDT, uruchamianie APIC i obsługa przerwań — granica między opisem a aktywnym mechanizmem
+
+### 38.1. Zakres kontroli
+
+Sprawdzono:
+- `src/interrupts.c`, `include/vgk_interrupts.h`;
+- `src/idtr.c`, `include/vgk_idtr.h`;
+- `boot/exception_stubs.S`;
+- `src/exception.c`, `include/vgk_exception.h`;
+- `src/cpu_features.c`, `include/vgk_cpu_features.h`;
+- `src/apic_mapping.c`, `include/vgk_apic_mapping.h`;
+- `src/kernel_native.c`;
+- `tests/test_interrupts.c`, `tests/test_idtr.c`, `tests/test_gdt_idt_contract.c`, `tests/test_apic_mapping.c`.
+
+Celem było odróżnienie poprawnego przygotowania struktur danych od rzeczywistego załadowania IDT, skonfigurowania kontrolera przerwań i obsługi przerwań sprzętowych. Testów nie uruchamiano.
+
+### 38.2. Budowanie bramek IDT
+
+`src/interrupts.c` udostępnia:
+- budowanie pojedynczej bramki;
+- budowanie tabeli 32 wyjątków;
+- budowanie pełnej tabeli 256 wektorów;
+- warianty przypisujące IST dla #DF, NMI, #MC i #PF.
+
+Walidacja bramki sprawdza między innymi niezerowy adres procedury, kanoniczność adresu w modelu 48-bitowym, niezerowy selektor kodu z GDT, wyrównanie/poziom selektora, zakres IST i DPL, typ bramki oraz bit obecności. Pole zarezerwowane jest zerowane.
+
+Budowniczy pełnej tabeli najpierw sprawdza wszystkie adresy wejściowe, a dopiero później zapisuje deskryptory. Jest to korzystne zachowanie transakcyjne na poziomie walidacji danych.
+
+Wariant z IST przypisuje:
+- wektor 8 (#DF) do IST1;
+- wektor 2 (NMI) do IST2;
+- wektor 18 (#MC) do IST3;
+- wektor 14 (#PF) do IST4.
+
+Sam budowniczy nie sprawdza jednak, czy adresy procedur rzeczywiście wskazują wykonywalną pamięć, ani czy stosy i TSS pozostają poprawne w chwili obsługi wyjątku. Te warunki muszą zostać zagwarantowane przez etap inicjalizacji i mapowania.
+
+### 38.3. IDTR — deskryptor przygotowany, ale bez LIDT
+
+`src/idtr.c` tworzy dziesięciobajtowy obraz IDTR, kontrolując wskaźnik tabeli, liczbę wpisów, długość i zakres adresu.
+
+Nagłówek `include/vgk_idtr.h` jawnie stwierdza, że funkcja przygotowuje deskryptor i nie wykonuje instrukcji `LIDT`.
+
+W przejrzanym kodzie jądra nie znaleziono aktywacji IDT przez `LIDT`. Nie znaleziono też ścieżki, która:
+1. kończy budowanie wszystkich bramek;
+2. potwierdza mapowanie tabeli i wszystkich procedur;
+3. potwierdza gotowość GDT/TSS i czterech stosów IST;
+4. ładuje IDTR;
+5. sprawdza rezultat i utrzymuje bezpieczny stan przerwań.
+
+Wniosek: istnieją narzędzia do przygotowania IDT/IDTR, ale nie ma potwierdzonego etapu aktywacji IDT w normalnej ścieżce startowej.
+
+### 38.4. Procedury wyjątków i wektorów sprzętowych
+
+`boot/exception_stubs.S` definiuje procedury dla wektorów wyjątków 0–31 oraz wektorów 32–255. Komentarze w źródle określają je jako tymczasowe procedury awaryjne i wskazują, że nie są jeszcze podłączone do IDT.
+
+Wektory 32–255 kierowane są do wspólnej ścieżki zatrzymania. Źródło jawnie opisuje je jako mechanizm fail-stop, a nie dyspozytor IRQ. Nie znaleziono kompletnego dyspozytora przerwań, rozdziału źródeł IRQ, obsługi przerwań zegara ani ścieżki EOI dla PIC/APIC.
+
+Istnieją osobne procedury i rekordy diagnostyczne dla #PF oraz #DF. `src/exception.c` normalizuje określone ramki stosu i sprawdza wektor/kod błędu. Nie jest to jednak pełna obsługa wszystkich wyjątków, która może bezpiecznie wracać do przerwanego kodu. Obecne procedury są ścieżkami awaryjnymi, a nie gotowym podsystemem obsługi zdarzeń.
+
+### 38.5. Odczyt stanu APIC przez CPUID i MSR
+
+`src/cpu_features.c` odczytuje:
+- wsparcie Local APIC i x2APIC z CPUID;
+- rejestr IA32_APIC_BASE przez `RDMSR`;
+- stan bitów globalnego włączenia Local APIC i trybu x2APIC;
+- bazę fizyczną Local APIC;
+- właściwości PAT potrzebne do mapowania MMIO.
+
+Funkcja dekodująca odrzuca nieznane bity IA32_APIC_BASE, nieprawidłową szerokość adresu i niedozwoloną kombinację x2APIC. W badanym przepływie jest to odczyt i walidacja stanu, nie programowanie kontrolera.
+
+Nie znaleziono zapisu `WRMSR` do IA32_APIC_BASE w celu włączania lub przełączania trybu APIC. Samo odczytanie, że procesor wspiera APIC, nie oznacza, że kontroler został uruchomiony i skonfigurowany przez VGK.
+
+### 38.6. Mapowanie MMIO APIC nie jest inicjalizacją kontrolera
+
+`src/apic_mapping.c`:
+1. sprawdza cechy CPU i bazę Local APIC;
+2. buduje plan zakresów na podstawie MADT;
+3. sprawdza fizyczną szerokość adresu;
+4. waliduje pokrycie zakresów przez mapę firmware;
+5. przygotowuje mapowania tożsamościowe RW+NX+UC w nieaktywnych tablicach stron.
+
+Nagłówek `include/vgk_apic_mapping.h` jawnie deklaruje, że funkcja nie odczytuje ani nie zapisuje MSR, nie dotyka rejestrów MMIO, nie aktywuje CR3, nie programuje APIC i nie włącza przerwań.
+
+W `src/kernel_native.c` plan APIC jest przygotowywany i włączany do nieaktywnych tablic stron. Kod jawnie nie ładuje nowego CR3 ani nie zmienia rejestrów ochrony CPU. Nie znaleziono późniejszego etapu, który konfiguruje rejestry Local APIC lub IOAPIC.
+
+To ważne rozróżnienie: przygotowane mapowanie urządzenia nie jest dowodem, że urządzenie zostało zainicjalizowane lub że wolno do niego wysyłać przerwania.
+
+### 38.7. Brak kompletnego kontraktu IRQ i EOI
+
+W przejrzanym kodzie nie znaleziono:
+- inicjalizacji i maskowania wszystkich źródeł IRQ;
+- kontrolowanego routingu źródeł przerwań przez IOAPIC;
+- programowania LVT Local APIC;
+- skonfigurowania wektora spurious i jego szczególnej obsługi;
+- dyspozytora IRQ z bezpiecznym przypisaniem procedur do wektorów;
+- obsługi end-of-interrupt (EOI) dla Local APIC;
+- kompletnego kontraktu EOI dla starszego PIC, jeśli pozostanie obsługiwany;
+- synchronizacji rejestracji i wyrejestrowania procedur IRQ;
+- ochrony przed ponownym wejściem, zagnieżdżeniem i wyścigami;
+- procedury awaryjnego maskowania źródła, które generuje nieobsługiwane przerwanie.
+
+Dopóki nie istnieje pełna ścieżka obsługi, wektory sprzętowe nie mogą być traktowane jako gotowe do pracy. Szczególnie niebezpieczne byłoby włączenie przerwań globalnych `STI` przed aktywacją kompletnej IDT, prawidłowym ustawieniem kontrolera i zapewnieniem ścieżki EOI.
+
+### 38.8. Zalecana kolejność przyszłego wdrożenia
+
+1. Zdefiniować wersjonowany kontrakt tablicy wektorów, właścicieli IRQ i stanów inicjalizacji.
+2. Zapewnić mapowanie IDT, kodu procedur, GDT, TSS i stosów IST z właściwymi prawami.
+3. Dodać kontrolowaną instrukcję aktywacji IDTR i testy odczytu stanu IDTR.
+4. Uruchomić najpierw ścieżki wyjątków w kontrolowanym środowisku, z wyłączonymi przerwaniami maskowalnymi.
+5. Zaprojektować osobny sterownik Local APIC i IOAPIC wraz z walidacją rejestrów i polityką maskowania.
+6. Zdefiniować bezpieczny routing IRQ, wektor spurious i procedurę EOI.
+7. Dodać dyspozytor z ograniczonym czasem pracy procedur i regułami zagnieżdżania.
+8. Wprowadzać zegar i kolejne urządzenia dopiero po przejściu testów wcześniejszych etapów.
+9. Włączać globalne przerwania dopiero wtedy, gdy IDT, kontroler, routing, EOI i obsługa błędów są kompletne.
+10. Rozszerzać inicjalizację na kolejne procesory dopiero po zaprojektowaniu synchronizacji SMP i lokalnego stanu APIC dla każdego CPU.
+
+Każdy etap musi mieć jednoznaczny stan: nieprzygotowany, przygotowany, aktywny albo awaryjnie wyłączony. Nie wolno raportować „aktywnego APIC” na podstawie samego przygotowania mapowania MMIO.
+
+### 38.9. Wymagane testy
+
+Testy jednostkowe i integracyjne powinny obejmować:
+- pełną walidację 256 bramek i wszystkich adresów procedur;
+- niekanoniczne i nieprawidłowo wyrównane adresy;
+- niewłaściwe selektory GDT, DPL, typ bramki i numery IST;
+- zgodność IST z TSS oraz zakresami stosów;
+- długość i granice IDTR, w tym odczyt rzeczywistego IDTR po kontrolowanym `LIDT`;
+- brak możliwości aktywacji IDT przed gotowością GDT/TSS/IST;
+- poprawną ramkę stosu dla wyjątków z kodem błędu i bez niego;
+- procedury wektorów 32–255, które nie mogą udawać obsługi IRQ;
+- walidację stanu IA32_APIC_BASE i zachowanie przy wyłączonym APIC;
+- brak dostępu do MMIO przed pełnym zatwierdzeniem planu;
+- maskowanie źródeł, routing i EOI w symulowanym kontrolerze;
+- spurious IRQ, nieznany wektor, podwójne zgłoszenie, zagnieżdżenie i błąd procedury;
+- dowód, że globalne przerwania nie są włączane przed spełnieniem całego kontraktu.
+
+Obecne testy `test_interrupts.c`, `test_idtr.c`, `test_gdt_idt_contract.c` i `test_apic_mapping.c` sprawdzają budowanie struktur i planowanie. Nie dowodzą, że rzeczywisty kontroler został skonfigurowany, IDT załadowana ani IRQ obsłużone. W tej sesji testów nie uruchamiano.
+
+### 38.10. Kontrola zgodności dokumentacyjnej
+
+**Dokumenty odniesienia:** `docs/GLÓWNE_ZAŁOŻENIA_SYSTEMOWE.md` oraz `docs/governance/REJESTR_DOKUMENTOW_NADRZEDNYCH.md`.
+
+Rozdział opisuje stan przygotowania struktur przerwań i mapowań APIC. Nie aktywuje IDT, nie zmienia rejestrów APIC, nie włącza przerwań, nie zmienia ABI ani protokołu startowego.
+
+**Punkty merytorycznie powiązane:** bezpieczny start, obsługa wyjątków, ochrona stosów, kontrolowany dostęp do sprzętu, integralność pamięci i stabilność jądra.
+
+**Numery punktów:** nie przypisuje się numerów z aneksu rekonstrukcyjnego 1–59 jako potwierdzonych numerów oryginalnych. Potwierdzone punkty 60, 61 i 65 nie są zmieniane.
+
+**Wynik:** dokumentacyjny audyt nie wprowadza konfliktu z zasadą fail-closed. Aktywna obsługa przerwań sprzętowych pozostaje niezaimplementowana i nie jest deklarowana jako gotowa.
+
+### 38.11. Wniosek
+
+VGK ma już istotne elementy fundamentu: deskryptory IDT, przygotowanie IDTR, procedury awaryjne, GDT/TSS/IST, wykrywanie stanu APIC oraz bezpieczne planowanie mapowań MMIO. Nie ma jednak potwierdzonej aktywacji IDT, pełnej inicjalizacji Local APIC/IOAPIC, dyspozytora IRQ ani obsługi EOI.
+
+Najbliższy etap implementacyjny powinien zacząć się od kontrolowanej aktywacji IDT i bezpiecznej obsługi wyjątków, a nie od natychmiastowego włączania wszystkich przerwań sprzętowych. Następnie należy wdrożyć APIC/IOAPIC i dopiero potem uruchamiać źródła IRQ. Nie zmieniono kodu, protokołu, ABI ani testów.
