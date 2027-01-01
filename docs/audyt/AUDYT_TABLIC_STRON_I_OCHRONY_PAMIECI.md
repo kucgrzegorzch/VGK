@@ -874,3 +874,122 @@ Specyfikację można uznać za gotową do implementacji testów, gdy:
 ### 25.10. Kontrola zgodności dokumentacyjnej
 
 Zmiana rozwija wyłącznie dokumentację audytu. Nie zmienia wymagań nadrzędnych, nie usuwa ograniczenia nieaktywnego CR3 i nie nadaje testom statusu wykonanych. Zachowuje rozdział między przygotowaniem, walidacją statyczną, testem offline i przyszłym testem wykonawczym. Kontrola jest dokumentacyjna; nie stanowi deklaracji pełnej zgodności implementacji VGK z całym dokumentem głównym.
+
+
+## 26. Projekt niezależnego czytnika tablic stron i walidacji wpisów
+
+### 26.1. Zgodność z aktualnym builderem
+
+Analiza `include/vgk_paging.h` i `src/paging.c` potwierdza następujące cechy aktualnego buildera:
+- tworzy czteropoziomowe tablice x86-64;
+- używa stron tablic o rozmiarze 4 KiB i wpisów liściowych PT dla mapowanych stron 4 KiB;
+- odrzuca adresy wirtualne niekanoniczne według bieżącej kontroli 48-bitowej;
+- ogranicza adresy fizyczne wykrytą szerokością, maksymalnie do 52 bitów;
+- nie obsługuje dużych wpisów liściowych 2 MiB/1 GiB i odrzuca bit PS na ścieżce pośredniej;
+- tworzy wpisy pośrednie Present+Write, a prawa zapisu i NX umieszcza w liściu;
+- utrzymuje pulę tablic jako zarezerwowany obszar i rozwiązuje adres wpisu do wskaźnika tylko wtedy, gdy strona należy do już wykorzystanej części puli;
+- nie zapisuje CR3 i nie zmienia rejestrów sterujących.
+
+Czytnik testowy ma sprawdzać format generowany przez ten builder, ale nie może po prostu powtarzać jego wewnętrznych funkcji ani uznawać stanu `VGK_PAGE_TABLES` za dowód poprawności wpisów. Ma być niezależną implementacją odczytu.
+
+### 26.2. Oddzielenie adresu fizycznego od wskaźnika testowego
+
+W środowisku jądra builder obecnie zakłada, że pula tablic jest dostępna pod adresem identycznym z adresem fizycznym. Niezależny test hostowy nie powinien bezwarunkowo rzutować dowolnego adresu fizycznego na wskaźnik procesu testowego.
+
+Projekt czytnika powinien otrzymać jawny interfejs rozwiązywania strony tablic:
+- wejście: fizyczny adres strony i długość 4096 bajtów;
+- wynik: wskaźnik do odpowiadającej strony w buforze testowym albo błąd;
+- warunek: cała strona musi należeć do dozwolonego obszaru tablic i być wyrównana;
+- brak translacji, niepełna strona lub zakres poza pulą oznacza FAIL.
+
+W teście modelowym fizyczne adresy stron mogą być identyfikatorami w syntetycznej puli. W integracji z builderem należy dostarczyć mapowanie zgodne z rzeczywistym położeniem puli. Nie wolno mieszać fizycznego adresu z adresem wskaźnika hostowego ani zakładać, że przypadkowy adres procesu jest adresem fizycznym.
+
+### 26.3. Algorytm przejścia po czterech poziomach
+
+Dla adresu wirtualnego czytnik wylicza indeksy:
+- PML4: bity 47–39;
+- PDPT: bity 38–30;
+- PD: bity 29–21;
+- PT: bity 20–12;
+- offset strony: bity 11–0.
+
+Czytnik rozpoczyna od wyrównanego korzenia fizycznego. Na poziomach PML4, PDPT i PD:
+1. odczytuje dokładnie jeden wpis pod wyliczonym indeksem;
+2. wymaga Present;
+3. odrzuca PS, ponieważ bieżący kontrakt buildera nie dopuszcza dużych stron;
+4. sprawdza dozwolone bity wpisu pośredniego i fizyczny adres następnej strony;
+5. sprawdza wyrównanie oraz przynależność całej strony tablicy do puli;
+6. rozwiązuje adres fizyczny przez jawny interfejs z punktu 26.2;
+7. odrzuca ponowne odwiedzenie strony tablicy w tej samej ścieżce.
+
+Na poziomie PT czytnik wymaga Present, sprawdza bity wpisu liściowego, wyznacza adres fizyczny strony i oblicza prawa efektywne. Dla zakresu obiektu algorytm powtarza kontrolę dla każdej strony, również pierwszej i ostatniej strony po zaokrągleniu zakresu.
+
+### 26.4. Maska adresu i bity zarezerwowane
+
+Czytnik musi otrzymać szerokość adresu fizycznego jako jawny parametr walidacji. Nie może przyjmować stałej 52 bitów dla każdego procesora, jeżeli rzeczywista szerokość jest mniejsza.
+
+Dla każdego wpisu należy rozdzielić:
+- bity adresu fizycznego dozwolone przez wykrytą szerokość;
+- bity flag dozwolone na danym poziomie;
+- bity zarezerwowane, których ustawienie oznacza FAIL;
+- bity opcjonalne, których użycie wymaga potwierdzonej obsługi CPU i osobnego kontraktu.
+
+W bieżącym formacie buildera wpis pośredni ma wyłącznie adres następnej strony, Present i Write. Liść ma adres fizyczny oraz Present, opcjonalnie Write, NX i PWT/PCD dla polityki pamięci. Czytnik nie powinien bezwarunkowo akceptować U/S, Global, PAT, dużych stron, bitów protection-key ani innych flag, których builder i kontrakt VGK obecnie nie ustanawiają.
+
+Bit NX może być interpretowany jako ochrona tylko wtedy, gdy przekazana konfiguracja potwierdza obsługę NX i stan EFER.NXE wymagany przez architekturę. Jeżeli NX nie jest aktywne, nie wolno uznać wpisu NX za poprawnie egzekwowaną ochronę. W bieżącym builderze mapowanie nie-wykonywalne jest odrzucane, gdy NX nie jest obsługiwane.
+
+### 26.5. Prawa efektywne i klasy obiektów
+
+Prawa nie mogą być wyznaczane wyłącznie z wpisu PT. Dla ścieżki czteropoziomowej:
+- zapis jest dozwolony tylko wtedy, gdy bit Write jest ustawiony na wszystkich wymaganych poziomach;
+- wykonanie jest dozwolone tylko wtedy, gdy NX nie blokuje wykonania na żadnym poziomie, przy aktywnej obsłudze NX;
+- odczyt jest dozwolony dla obecnego mapowania x86, ale obiekt nieobecny lub wpis bez Present nie jest dostępny;
+- U/S musi pozostać wyłączony dla obiektów jądra, zgodnie z kontraktem supervisor-only.
+
+Manifest powinien określać oczekiwane prawa dla całego obiektu, a w razie potrzeby dzielić obiekt na podzakresy o różnych prawach. Przykładowo segmenty ELF muszą zachować swoje prawa, a pula tablic stron ma być zapisywalna i niewykonywalna. IDT/GDT/TSS oraz mapa pamięci wymagają odrębnych, jawnych decyzji RO/RW; nie wolno zgadywać ich praw na podstawie samej nazwy symbolu.
+
+Wynik powinien zawierać zarówno prawa wymagane, jak i rzeczywiste prawa efektywne. Każde nadmiarowe prawo (np. RW zamiast RO albo możliwość wykonania danych) jest błędem, a nie tylko ostrzeżeniem.
+
+### 26.6. Bezpieczeństwo czytnika i zakończenie błędem
+
+Czytnik działa na danych testowych i musi zakładać, że wpisy mogą być uszkodzone. Przed dereferencją strony następnego poziomu sprawdza adres, wyrównanie, zakres i wynik resolvera. Nie może odczytywać pamięci poza pulą w celu „sprawdzenia, co tam jest”.
+
+Oprócz wykrywania cyklu w pojedynczej ścieżce należy ograniczyć maksymalną liczbę kroków do czterech poziomów oraz kontrolować ponowne użycie strony tablicy. Wszelkie błędy arytmetyczne, brak strony, nieprawidłowy indeks, wpis zarezerwowany, nieobsługiwane PS lub niezgodność praw kończą sprawdzanie danego obiektu jednoznacznym błędem. Nie wolno kontynuować na podstawie częściowo odczytanej ścieżki.
+
+### 26.7. Rozdzielenie walidacji struktury od walidacji obiektu
+
+Czytnik powinien udostępniać dwa poziomy raportowania:
+1. **Walidacja strukturalna korzenia:** kontrola korzenia i wszystkich osiągalnych wpisów w dozwolonym zakresie, bez dereferencji poza pulę, z wykrywaniem cykli, błędnych flag i adresów.
+2. **Walidacja manifestu:** dla każdego obiektu sprawdzenie translacji każdej wymaganej strony, zgodności fizycznego adresu, praw efektywnych i ciągłości zakresu.
+
+Samo poprawne przejście strukturalne nie dowodzi kompletności obiektów. Z kolei poprawne mapowanie wybranych obiektów nie dowodzi, że pozostałe osiągalne wpisy tablic są prawidłowe. Raport powinien pokazywać te wyniki oddzielnie.
+
+### 26.8. Ograniczenia i decyzje pozostawione do implementacji
+
+Przed implementacją należy ustalić:
+- dokładny format i pochodzenie manifestu;
+- model resolvera adresów fizycznych dla testów hostowych i integracyjnych;
+- czy skan strukturalny ma obejmować wszystkie osiągalne wpisy, czy tylko ścieżki manifestu (zalecane oba tryby);
+- politykę flag cache dla zwykłej pamięci i MMIO;
+- sposób rozpoznawania aliasów fizycznych oraz sprawdzania ich zgodności praw i typu pamięci;
+- źródło potwierdzenia EFER.NXE i aktualnego trybu stronicowania;
+- sposób przekazania rzeczywistych symboli ELF bez ręcznego kodowania adresów.
+
+Nie należy rozstrzygać tych kwestii przez arbitralne stałe w teście. Każda decyzja ma zostać zapisana w kontrakcie i pokryta testami pozytywnymi oraz negatywnymi.
+
+### 26.9. Kryterium gotowości
+
+Projekt czytnika jest gotowy do implementacji dopiero wtedy, gdy:
+- niezależnie dekoduje cztery poziomy zgodnie z formatem aktualnego buildera;
+- rozdziela adresy fizyczne od wskaźników hostowych;
+- kontroluje bity dozwolone, zarezerwowane i opcjonalne;
+- wyznacza prawa efektywne z całej ścieżki;
+- nie dereferencjonuje adresów spoza zatwierdzonego obszaru;
+- raportuje błędy z nazwą obiektu, adresem wirtualnym, poziomem i przyczyną;
+- ma testy dla wszystkich poziomów, granic puli, cykli, PS, NX, W/R, błędnych adresów i niekompletnych mapowań.
+
+**Status:** projekt algorytmu i wymagań dla czytnika; nie zaimplementowano go i nie uruchomiono. Nie dokonano zmian w kodzie, nie wykonano kompilacji, testów, CI, QEMU ani prób sprzętowych. CR3 pozostaje nieaktywne.
+
+### 26.10. Kontrola zgodności dokumentacyjnej
+
+Rozdział dokumentuje wymagania dla przyszłego, niezależnego czytnika. Nie zmienia buildera, nie aktywuje tablic i nie rozszerza bieżącego zestawu obsługiwanych flag. Zachowuje czteropoziomowy, 4-KiB format aktualnej implementacji oraz odrzucanie dużych stron. Jest to kontrola zgodności samego projektu dokumentacyjnego, nie potwierdzenie zgodności implementacji całego VGK z pełną listą założeń nadrzędnych.
