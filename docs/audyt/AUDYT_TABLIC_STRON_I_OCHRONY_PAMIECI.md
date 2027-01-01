@@ -663,3 +663,84 @@ Na obecnym etapie można sporządzić inwentarz obiektów znanych z kodu i wskaz
 Przyszły test integracyjny powinien otrzymać jawny opis obiektów (adres początkowy, długość, wymagane prawa, rodzaj obiektu) i sprawdzić każdy zakres w obu korzeniach. Powinien objąć także kod stubu, cały aktywny stos, GDT, TSS, IDT, IDTR jako dane źródłowe, wszystkie cztery IST, stub-y wyjątków oraz dane pomocnicze. Test musi odrzucać brak strony, niezgodne prawa, niekanoniczny adres, przepełnienie zakresu i różne adresy wirtualne dla tego samego obiektu w oknie przejścia.
 
 Nie zmieniano kodu i nie uruchamiano testów, kompilacji, CI ani QEMU. Jest to dalszy audyt statyczny; nowe tablice pozostają nieaktywne.
+
+
+## 24. Audyt pokrycia testami inwentarza i przyszłego przełączenia CR3
+
+### 24.1. Testy zakresów i obliczania tablic
+
+Przeanalizowano:
+- `tests/test_paging_ranges.c`;
+- `tests/test_paging_preflight.c`;
+- `tests/test_paging.c`;
+- odpowiednie cele w `Makefile`.
+
+Test zakresów sprawdza listę obiektów wynikającą z `VGK_BOOT_INFO`: segmenty ELF, strukturę startową, mapę pamięci, pulę tablic, opcjonalny RSDP i framebuffer. Sprawdza rozmiary, zaokrąglanie do stron, limity liczby zakresów, nieprawidłowe i przepełnione zakresy oraz kalkulację zapotrzebowania na poziomy tablic. Test preflight sprawdza dodatkowe zakresy, w tym okna MMIO, przypadki błędne i brak częściowego wyniku po błędzie.
+
+Te testy operują na przykładowych strukturach i zakresach wejściowych. Nie odczytują symboli GDT/TSS/IDT/IST z rzeczywistego ELF, nie porównują pełnego inwentarza obiektów z wpisami dwóch korzeni i nie wykonują zmiany CR3. Testy buildera w `tests/test_paging.c` sprawdzają tworzenie wpisów i prawa pojedynczego, budowanego zestawu mapowań; nie są testem ciągłości starego i nowego korzenia.
+
+### 24.2. Testy ELF zwykłego jądra
+
+`tests/check_native_kernel.py` wykonuje analizę wynikowego ELF i jego symboli. W szczególności:
+- sprawdza format ELF64 x86-64, tablicę programów, zakres punktu wejścia i granice segmentów PT_LOAD;
+- odrzuca segment W+X i wymaga rozdzielenia segmentów RX, R oraz RW;
+- wymaga czterech nazwanych stosów IST, każdy w BSS, o rozmiarze 16 KiB, wyrównaniu 4 KiB i całkowicie zawarty w zerowanym ogonie segmentu RW, NX;
+- wymaga symboli `vgk_kernel_idt` (4096 bajtów) i `vgk_kernel_idtr` (10 bajtów) w BSS z określonym wyrównaniem;
+- wymaga wybranych symboli przygotowania APIC i odczytu stanu stronicowania;
+- analizuje rozkodowane instrukcje i odrzuca LGDT/LTR/LIDT, WRMSR, STI, INVLPG/INVPCID oraz zapisy CR0/CR3/CR4 w zwykłym obrazie.
+
+To wartościowa kontrola rozmieszczenia IST i IDT/IDTR oraz bezpiecznej granicy zwykłego obrazu. Nie sprawdza jednak osobno symboli GDT i TSS, nie bada każdej relokacji ani odwołania stubu przejścia (którego jeszcze nie ma), a przede wszystkim nie sprawdza obecności tych obiektów w obu korzeniach.
+
+### 24.3. Testy GDT, TSS, IDT, IDTR i IST
+
+Zestaw testów rozdziela kilka odpowiedzialności:
+
+- `tests/test_gdt.c` sprawdza inicjalizację TSS, wartości pól IST, budowę deskryptora TSS w GDT, bazę i limit TSS, wyrównanie, kanoniczność oraz odrzucanie niepoprawnych argumentów.
+- `tests/test_ist_stacks.c` sprawdza cztery wierzchołki stosów IST, rozmiar i granice stosów, kanoniczność, wyrównanie i brak nakładania zakresów.
+- `tests/test_idtr.c` sprawdza tworzenie deskryptora IDTR dla tabeli 32 i 256 wpisów, limity, bazę, wyrównanie i odrzucanie nieprawidłowych zakresów.
+- `tests/test_gdt_idt_contract.c` sprawdza współdziałanie GDT, TSS, IST i IDT: rzeczywiste adresy stubów, selektor kodu, przypisania IST dla #DF/NMI/#MC/#PF, deskryptor TSS oraz pełną tablicę 256 wektorów.
+
+Są to testy struktur, wartości i wzajemnych odwołań. Nie sprawdzają, czy obszary pamięci tych struktur są mapowane z wymaganymi prawami w starym i nowym korzeniu CR3. Testy jednostkowe nie zastępują zatem testu aktywacji i ciągłości mapowań.
+
+### 24.4. Osobne obrazy QEMU dla wyjątków
+
+Skrypty `tests/check_qemu_pf_test_kernel.py` i `tests/check_qemu_df_test_kernel.py` kontrolują obrazy testowe pod kątem obecności LGDT/LTR/LIDT, pełnej IDT i wybranych symboli ścieżek #PF/#DF. Jawnie odrzucają zapis nowego CR3. Konfiguracja workflow `.github/workflows/uefi-stage0.yml` przewiduje uruchomienie obrazów QEMU z OVMF i sprawdzenie komunikatów potwierdzających obsługę kontrolowanego page fault oraz double fault na odpowiednich stosach IST.
+
+Te testy sprawdzają wybrane ścieżki wyjątków z aktywowanymi strukturami deskryptorów, ale **nie testują przełączenia na nowe tablice VGK**. Skrypty wręcz pilnują, aby obraz testowy nie zapisywał CR3. To właściwe ograniczenie obecnego etapu, a nie brak, który należy naprawiać przez przypadkowe dodanie zapisu CR3.
+
+### 24.5. Co rzeczywiście uruchamia konfiguracja CI
+
+W `.github/workflows/uefi-stage0.yml` zdefiniowano między innymi:
+- budowę natywnego jądra i kontrolę ELF przez `make native-kernel-test`;
+- testy buildera, kalkulatora wymagań, zakresów i preflight (cel `paging-ranges-test zależy od `paging-preflight-test`);
+- test odczytu stanu stronicowania;
+- test współdziałania GDT/TSS/IST/IDT;
+- testy QEMU dla kontrolowanego #PF i #DF, a także osobny test odczytu stanu stronicowania.
+
+Cel `native-kernel-test` w Makefile uruchamia również test GDT, IST i IDTR oraz skrypty kontroli ELF i stubów wyjątków. W workflow nie znaleziono jednak celu, który testowałby mapowanie pełnego inwentarza w dwóch korzeniach lub rzeczywistą aktywację CR3. Sama obecność kroków w pliku workflow nie oznacza, że zostały wykonane dla aktualnego SHA; w tej sesji nie uruchamiano CI ani nie weryfikowano nowego wyniku przebiegu.
+
+### 24.6. Macierz pokrycia i brakujący dowód
+
+| Obszar | Istniejące pokrycie | Czego nadal nie potwierdza |
+|---|---|---|
+| Segmenty ELF, zakresy, arytmetyka | Testy zakresów, preflight i ELF | Obecności wszystkich obiektów inwentarza w obu korzeniach |
+| Prawa R/W/X, NX, W^X i aliasy | Testy buildera i zakresów | Skuteczności ochrony po przyszłej aktywacji oraz zgodności obu map |
+| Cztery stosy IST | Test jednostkowy i kontrola symboli ELF | Mapowania całego stosu w obu korzeniach w chwili przejścia |
+| GDT i TSS | Test budowy deskryptora i współdziałania | Mapowania GDT/TSS po przełączeniu |
+| IDT i IDTR | Test budowy, rozmiaru, limitu i wyrównania | Mapowania tablicy IDT i kodu handlerów w obu korzeniach |
+| Stub-y #PF/#DF | Testy strukturalne i obrazy QEMU | Zachowania tych ścieżek po zmianie CR3 |
+| CR3 i TLB | Odczyt/dekodowanie stanu; testy QEMU zakazują zapisu CR3 | Bezpiecznego przełączenia, PCID/PGE i wymaganej polityki TLB |
+| Pełny kontekst przejścia | Kontrakt dokumentacyjny i inwentarz | Automatycznej kontroli wszystkich obiektów oraz wykonania przejścia |
+
+### 24.7. Wnioski i bezpieczna granica
+
+1. VGK posiada istotny zestaw testów jednostkowych i strukturalnych dla zakresów pamięci, preflight, buildera, ELF, GDT/TSS/IDT/IDTR i IST.
+2. Konfiguracja CI przewiduje uruchamianie tych testów oraz odrębnych prób QEMU dla kontrolowanych wyjątków. Nie oznacza to, że testy zostały uruchomione w tej sesji ani że aktualny SHA ma potwierdzony wynik CI.
+3. Testy QEMU #PF/#DF celowo nie zmieniają CR3; sprawdzają obsługę wyjątków w odrębnym obrazie, nie ciągłość mapowań po przejściu.
+4. Nie znaleziono testu, który w sposób automatyczny porównuje każdy obiekt inwentarza z mapowaniami starego i nowego korzenia, kontroluje prawa dla każdego zakresu i wykonuje rzeczywiste przełączenie.
+5. Najważniejsza luka jest zatem precyzyjna: brakuje testu integracyjnego kompletności kontekstu przejścia, a nie ogólnego braku testów pamięci czy wyjątków.
+6. Nie ma podstaw do dopisywania instrukcji zapisu CR3 ani do zmiany kodu w ramach tego etapu. Tablice pozostają nieaktywne.
+
+**Zalecany następny etap:** opracować specyfikację testu inwentarza dwóch korzeni bez wykonywania przełączenia: jawna lista obiektów, adresów i długości, wymagane prawa, kontrola każdej strony w obu korzeniach oraz testy negatywne usunięcia mapowania lub zmiany praw. Dopiero po zatwierdzeniu tej specyfikacji można osobno zaprojektować test wykonawczy CR3.
+
+**Zakres i ograniczenia tej aktualizacji:** wyłącznie dokumentacyjny audyt statyczny plików źródłowych, testów, Makefile i workflow. Nie zmieniano kodu, nie uruchamiano kompilacji, testów, CI ani QEMU/sprzętu. Nie scalono PR; `main` pozostaje nietknięty.
