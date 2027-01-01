@@ -2284,3 +2284,115 @@ Uzupełnienie opisuje istniejące mechanizmy, ujawnia granice dowodów i formuł
 Ładowacz prawidłowo korzysta z mechanizmu alokacji UEFI, normalizuje typy pamięci zachowawczo i odświeża mapę przed ponawianą próbą `ExitBootServices`. Jądro dopuszcza do zwykłej alokacji wyłącznie obszary oznaczone jako używalne i sprawdza położenie puli tablic stron w pamięci ładowacza.
 
 Brakuje jednak wspólnej kontroli dowodzącej, że wszystkie fizyczne obiekty startowe VGK są w całości pokryte właściwymi deskryptorami końcowej mapy. To pozostaje zadaniem projektowym przed rozszerzeniem alokatora i przed uznaniem ochrony pamięci za gotową. Nie zmieniono kodu, protokołu, ABI ani testów.
+
+
+## 34. Wczesny alokator stron fizycznych — rezerwy, zwalnianie i granice własności
+
+### 34.1. Zakres kontroli
+
+Przeprowadzono statyczny przegląd:
+- `src/memory.c` i `include/vgk_memory.h`;
+- `include/vgk_boot_info.h`;
+- `tests/test_memory.c`;
+- `boot/uefi/uefi_memory_map.c`;
+- `boot/uefi/uefi_page_table_pool.c` i `tests/test_uefi_page_table_pool.c`;
+- wcześniejszych ustaleń rozdziałów 31–33 dotyczących stosów, segmentów ELF i mapy firmware.
+
+Nie uruchamiano testów. Wnioski opisują kod i testy obecne w gałęzi audytowej; nie stanowią potwierdzenia zachowania na uruchomionym komputerze.
+
+### 34.2. Zasada włączania pamięci do puli
+
+`vgk_memory_init()` rozpoczyna od wyczyszczenia stanu alokatora i odrzuca nieprawidłowy `VGK_BOOT_INFO`. Następnie:
+1. oblicza liczbę wpisów mapy z rozmiaru i rozmiaru wpisu;
+2. wymaga niepustej mapy i limitu `VGK_MEMORY_MAX_RANGES`;
+3. sprawdza, czy cała pula tablic stron mieści się w ciągłym obszarze typu `VGK_MEMORY_BOOTLOADER`;
+4. kontroluje poprawność, wyrównanie i brak nakładania wpisów mapy;
+5. do listy wolnych stron dodaje wyłącznie wpisy `VGK_MEMORY_USABLE`;
+6. pomija pamięć poniżej 1 MiB;
+7. odejmuje od obszarów USABLE zakresy zarezerwowane przez VGK.
+
+Normalizator UEFI mapuje Loader Code/Data i Boot Services Code/Data do `VGK_MEMORY_BOOTLOADER`, Conventional Memory do `VGK_MEMORY_USABLE`, Runtime Services do `VGK_MEMORY_FIRMWARE`, a typy nieznane i niewspierane do `VGK_MEMORY_RESERVED`. Dzięki temu nieznane typy nie trafiają do zwykłej puli alokatora.
+
+### 34.3. Zakresy jawnie wyłączane z alokacji
+
+Obecna tablica rezerw obejmuje:
+- obszar struktury `VGK_BOOT_INFO`;
+- bufor znormalizowanej mapy pamięci;
+- całą pulę tablic stron, niezależnie od tego, czy została powiększona ponad początkowe 64 strony;
+- każdy segment jądra ELF;
+- framebuffer, jeżeli został przekazany;
+- dwie strony obejmujące adres RSDP, jeżeli włączono flagę ACPI.
+
+Zakresy są zaokrąglane do granic stron, sortowane po adresie i odejmowane od każdego obszaru USABLE. Algorytm przesuwa kursor przez kolejne rezerwy; zakresy nakładające się lub leżące poza aktualnym obszarem nie powodują ponownego dodania zajętych stron. Sąsiadujące odcinki wolnej pamięci mogą zostać scalone.
+
+Liczba elementów tablicy rezerw jest ograniczona do `VGK_BOOT_MAX_KERNEL_SEGMENTS + 5`. Odpowiada to maksymalnie 16 segmentom oraz pięciu pozostałym kategoriom: protokół, mapa, pula, framebuffer i RSDP. Wymaga to zachowania tej relacji, jeżeli protokół otrzyma kolejne obiekty wymagające jawnej rezerwy.
+
+### 34.4. Własność strony po przydziale i zwolnieniu
+
+Alokator prowadzi ograniczony rejestr maksymalnie 128 aktywnych przydziałów. Przydział:
+- wymaga dodatniej liczby stron i wyrównania będącego potęgą dwóch;
+- wybiera zakres z listy wolnej pamięci;
+- rozdziela wolny zakres na część przed przydziałem i po nim;
+- zapisuje dokładną parę: adres bazowy i liczba stron;
+- zmniejsza licznik wolnych stron.
+
+Zwolnienie jest dozwolone tylko dla dokładnego adresu i rozmiaru zwróconych przez alokator. Częściowe zwolnienie, zmiana rozmiaru, podwójne zwolnienie i adres spoza rejestru aktywnych przydziałów są odrzucane. Po poprawnym zwolnieniu zakres jest wstawiany w porządku adresowym i scalany z sąsiadem po lewej, po prawej albo z oboma. Licznik wolnych stron jest aktualizowany dopiero po poprawnym przywróceniu zakresu.
+
+Nagłówek jawnie ogranicza tę wersję do wczesnego, jednordzeniowego etapu uruchamiania. Nie jest to jeszcze alokator bezpieczny dla równoległego użycia przez wiele rdzeni ani pełny system własności stron dla procesów i sterowników.
+
+### 34.5. Co potwierdzają istniejące testy
+
+`tests/test_memory.c` zawiera testy:
+- odrzucenia nakładającej się mapy i nieprawidłowego typu puli tablic;
+- wymogu, aby cała pula mieściła się w obszarze Loader;
+- pomijania pamięci poniżej 1 MiB;
+- rezerwacji segmentu jądra nawet wtedy, gdy firmware oznaczyłby jego strony jako USABLE;
+- wyrównania alokacji i ograniczeń liczby stron;
+- rezerwacji dwóch stron wokół RSDP, gdy adres leży przy granicy strony;
+- wyłączenia całej powiększonej puli 672 stron, a nie tylko początkowych 64;
+- scalania zakresów przy zwalnianiu;
+- limitu 128 aktywnych alokacji;
+- deterministycznego testu fragmentacji, różnych wyrównań i zwalniania w zmienionej kolejności.
+
+`tests/test_uefi_page_table_pool.c` sprawdza powiększanie puli, pełne zerowanie nowej puli, odrzucenie błędnego wyrównania, niepowodzenie alokacji i zwalniania oraz jawne zgłoszenie osieroconego przydziału. Test obejmuje również rozmiar 672 stron.
+
+To są testy zapisane w repozytorium. W tej sesji nie zostały uruchomione i nie należy oznaczać ich jako PASS dla aktualnego SHA.
+
+### 34.6. Granice dowodu i brakujące przypadki
+
+1. Rezerwy alokatora są odejmowane tylko od wpisów USABLE. To chroni przed ponownym przydzieleniem wskazanych obiektów w puli, ale nie zastępuje niezależnego dowodu, że każdy taki obiekt ma prawidłowe pokrycie deskryptorami końcowej mapy firmware.
+2. Obecne testy alokatora sprawdzają segment jądra, pulę i RSDP; nie stanowią pełnego testu wszystkich kombinacji rezerw struktury protokołu, mapy, framebufferu i wielu segmentów ELF.
+3. Dwie strony rezerwowane wokół RSDP odpowiadają obecnej obsłudze RSDP. Nie są ogólnym mechanizmem rezerwowania wszystkich tabel ACPI. Pozostałe obszary ACPI pozostają poza zwykłą pulą, jeżeli mapa firmware zachowuje ich typ ACPI Reclaim lub ACPI NVS.
+4. MMIO, Runtime Services, ACPI NVS, pamięć uszkodzona i nieznane typy są wyłączane przez klasyfikację mapy, a nie przez osobne wpisy w tablicy rezerw alokatora. Zmiana normalizatora musi zachować tę zasadę.
+5. Tablica rezerw nie jest publicznym rejestrem właścicieli. Po inicjalizacji nie ma w niej widocznego dla innych modułów opisu, kto zajmuje zakres, dlaczego i do kiedy.
+6. Brak synchronizacji wielordzeniowej jest jawnie ograniczeniem obecnego etapu. Nie wolno używać tej implementacji jako współbieżnego alokatora po uruchomieniu SMP bez osobnego mechanizmu blokowania lub atomowej kontroli.
+7. Testy nie dowodzą, że fizyczne strony zwrócone przez alokator są dostępne pod oczekiwanym adresem wirtualnym po przyszłej zmianie CR3. Nagłówek wymaga, aby wywołujący dereferencjonował adres fizyczny tylko wtedy, gdy aktywne tablice zapewniają odpowiednie mapowanie tożsamościowe.
+
+### 34.7. Wymagania przed rozszerzeniem alokatora
+
+Przed dopuszczeniem alokatora do kolejnych etapów systemu należy:
+- wprowadzić wspólny, niezależnie weryfikowany rejestr wszystkich zakresów fizycznych i ich właścicieli;
+- potwierdzać, że każda rezerwa jest pokryta właściwym typem deskryptora i nie przecina obszaru niedozwolonego;
+- rozszerzyć testy o rezerwację protokołu, mapy, framebufferu, wielu segmentów ELF, nakładania po zaokrągleniu stron i granice tablicy rezerw;
+- sprawdzić, że błędna inicjalizacja pozostawia alokator w stanie niezainicjalizowanym i nie udostępnia częściowo zbudowanej listy;
+- zachować dokładną kontrolę adresu i rozmiaru przy zwalnianiu oraz sprawdzić przepełnienia liczników i pojemności;
+- przed SMP zaprojektować synchronizację, a przed zmianą mapowania — jawny kontrakt dostępności adresów wirtualnych;
+- zachować rozdział pomiędzy stroną wolną, stroną zarezerwowaną, stroną przydzieloną i stroną aktualnie mapowaną.
+
+### 34.8. Kontrola zgodności dokumentacyjnej
+
+**Dokument odniesienia:** `docs/GLÓWNE_ZAŁOŻENIA_SYSTEMOWE.md` oraz `docs/governance/REJESTR_DOKUMENTOW_NADRZEDNYCH.md` w dokumentacyjnej gałęzi PR #103.
+
+Rozdział opisuje stan obecny i braki dowodowe. Nie zmienia zasad nadrzędnych, nie przyznaje prawa do używania pamięci zastrzeżonej przez firmware i nie rozszerza zakresu działania alokatora.
+
+**Punkty merytorycznie powiązane:** roboczo dotyczą bezpieczeństwa pamięci, przydziału zasobów, integralności startu, ochrony obiektów systemowych i weryfikacji przed uruchomieniem. Numery aneksu rekonstrukcyjnego 1–59 nadal wymagają potwierdzenia właściciela; nie są przedstawiane jako potwierdzone numery oryginalnych punktów.
+
+**Punkty niezmieniane:** pozostała treść dokumentu nadrzędnego, w tym potwierdzone punkty 60, 61 i 65, nie jest zmieniana przez ten audyt. Nie stwierdza się pełnej zgodności całego VGK na podstawie tego rozdziału.
+
+**Wynik:** brak konfliktu dokumentacyjnego wykrytego w zakresie tej zmiany. Poprawność alokatora na rzeczywistym sprzęcie oraz jego gotowość do SMP i przyszłej aktywacji CR3 pozostają niepotwierdzone.
+
+### 34.9. Wniosek
+
+Wczesny alokator ma konkretne zabezpieczenia: korzysta wyłącznie z obszarów USABLE, pomija niską pamięć, wyłącza znane obiekty startowe, pilnuje dokładnego zwalniania i scala sąsiednie wolne zakresy. Testy źródłowe obejmują istotne scenariusze rezerwacji puli i obsługi fragmentacji.
+
+Nie jest to jednak jeszcze wspólny system zarządzania własnością wszystkich fizycznych zakresów. Najważniejsze dalsze zadania to niezależna kontrola kompletności rezerw, pełniejsze testy wszystkich obiektów startowych i synchronizacja przed uruchomieniem wielu rdzeni. Nie zmieniono kodu, protokołu, ABI ani testów.
