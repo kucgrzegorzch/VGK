@@ -425,3 +425,50 @@ Most UEFI i kod punktu wejścia jądra wykonują się przed ewentualnym przyszł
 7. Nie wykonywano kompilacji, testów, CI ani prób QEMU/sprzętowych. Nie zmieniano kodu.
 
 **Zalecany następny etap:** prześledzić fizyczne rozmieszczenie statycznych obiektów ładowacza, mostu UEFI i stosów w wynikowym obrazie PE/COFF oraz porównać je z deskryptorami końcowej mapy UEFI. Następnie sprawdzić, czy kontrakt startowy jawnie wymaga tych zakresów do czasu przejścia na stos jądra.
+
+
+## 20. Obraz PE/COFF ładowacza UEFI i granice kontroli strukturalnej
+
+### 20.1. Sposób budowania obrazu
+
+Reguły w `Makefile` pokazują, że ładowacz jest kompilowany przez Clang dla celu `x86_64-pc-win32-coff`, a następnie łączony przez `lld-link` jako aplikacja EFI x64 (`/subsystem:efi_application`, punkt wejścia `efi_main`, bez bibliotek systemowych). Most `uefi_kernel_entry.S` jest osobnym obiektem COFF dołączanym do tego samego obrazu `BOOTX64.EFI`.
+
+Nie znaleziono w regułach łączenia generowania mapy linkera ani raportu zawierającego kompletne adresy RVA, rozmiary i atrybuty wszystkich sekcji. Nie ma więc w samym repozytorium tekstowego artefaktu, który na podstawie statycznego przeglądu pozwalałby przypisać każdy globalny obiekt ładowacza do konkretnego zakresu PE/COFF.
+
+### 20.2. Co sprawdza test obrazu EFI
+
+`tests/check_uefi_image.py` odczytuje nagłówki PE i sprawdza:
+- sygnaturę DOS i PE;
+- maszynę x86-64 oraz obecność sekcji;
+- format nagłówka PE32+;
+- niezerowy punkt wejścia i rozmiar obrazu;
+- podsystem EFI Application;
+- czy punkt wejścia mieści się w sekcji oznaczonej jako wykonywalna;
+- czy dane surowe każdej sekcji mieszczą się w pliku.
+
+To są użyteczne kontrole strukturalne. Skrypt nie sprawdza jednak pełnej spójności wszystkich zakresów pamięci sekcji: ich nakładania, wyrównania RVA i adresów surowych, zgodności zakresów wirtualnych z `SizeOfImage`, atrybutów odczytu/zapisu dla poszczególnych sekcji ani położenia wskazanych obiektów globalnych i stosu. Nie analizuje też końcowej mapy UEFI z rzeczywistego uruchomienia.
+
+### 20.3. Obiekty ładowacza i mapa firmware
+
+W trybie z kluczem zaufania bufor manifestu, podpisu, surowej mapy firmware, znormalizowanej mapy VGK i `boot_info` są statycznymi obiektami w obrazie EFI. Stosowane są również zmienne lokalne funkcji startowej, w tym plan ładowania ELF, opis załadowanego obrazu, stan alokatora i dane obsługi `ExitBootServices`.
+
+Końcowa mapa UEFI jest pobierana dopiero po zamknięciu woluminu. Następnie normalizator przepisuje deskryptory do osobnego bufora VGK. W konsekwencji końcowa mapa firmware opisuje również pamięć przydzieloną na potrzeby obrazu ładowacza i jego danych, zgodnie z typami i zakresami raportowanymi przez firmware. Kod jądra nie próbuje jednak mapować całego obrazu EFI: mapuje jawnie `VGK_BOOT_INFO`, znormalizowaną mapę, segmenty ELF jądra, pulę tablic stron i wybrane obszary urządzeń.
+
+Jest to spójne z aktualnym przepływem sterowania, ponieważ po skoku do natywnego jądra ładowacz nie jest już wywoływany. Nie stanowi jednak dowodu, że wszystkie adresy obiektów ładowacza są prawidłowe w każdej implementacji firmware; takiego dowodu nie dostarcza obecny test PE.
+
+### 20.4. Stos i most startowy
+
+`vgk_uefi_enter_kernel` jest częścią obrazu EFI i wykonuje jedynie przygotowanie rejestrów oraz skok do adresu wejścia jądra. Następnie `vgk_kernel_entry` ustawia RSP na `vgk_boot_stack_top`, wyrównuje go do 16 bajtów i dopiero potem wywołuje `vgk_kernel_main`. Stos jądra jest osobnym obiektem BSS w obrazie ELF jądra, a nie stosem obrazu EFI.
+
+Nie stwierdzono w analizowanym kodzie powrotu do stosu EFI po wejściu do natywnego jądra. W przyszłym projekcie aktywacji CR3 trzeba jednak ustalić dokładny punkt aktywacji względem tego przełączenia stosu i wykazać, że kod oraz stos używane bezpośrednio po zapisie CR3 są już objęte nową mapą.
+
+### 20.5. Ocena i brakujące dowody
+
+1. Sposób budowania PE/COFF oraz test punktu wejścia są jawne i możliwe do prześledzenia w repozytorium.
+2. Test obrazu EFI nie jest pełnym audytem układu pamięci PE/COFF i nie dowodzi lokalizacji wszystkich statycznych obiektów.
+3. Nie ma obecnie zapisanego raportu mapy linkera PE/COFF, który łączyłby symbole/obiekty z sekcjami i zakresami RVA.
+4. Nie wykonano w tej sesji budowania obrazu EFI, analizy rzeczywistego pliku PE ani uruchomienia firmware; nie należy traktować kontroli źródłowej jako wyniku takiego testu.
+5. Brak pełnego raportu PE/COFF nie dowodzi sam w sobie błędu rozruchu. Oznacza ograniczenie dostępnych dowodów i testów strukturalnych.
+6. Nie ma potrzeby mapowania całego obrazu EFI przez przyszłe CR3, jeśli kod jądra po przejściu nie wraca do ładowacza. Wymagane jest natomiast zachowanie mapowania wszystkich obiektów jądra i protokołu, które są nadal używane.
+
+**Zalecany następny etap:** opracować listę konkretnych obiektów i zakresów, które muszą być dostępne w chwili ewentualnego przełączenia CR3, a następnie sprawdzić, czy obecne testy ELF i protokołu startowego weryfikują je kompletnie. Osobno można rozszerzyć test PE/COFF o kontrolę spójności sekcji, bez zmieniania ścieżki rozruchowej.
