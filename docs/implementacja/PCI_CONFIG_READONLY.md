@@ -2,7 +2,7 @@
 
 **Status:** implementacja w osobnym branchu i PR; nie jest zatwierdzonym wydaniem VGK.  
 **Data:** 1 stycznia 2027 r.  
-**Zakres:** tylko odczyt 32-bitowych rejestrów konfiguracyjnych PCI przez klasyczny mechanizm PCI Configuration Mechanism 1.  
+**Zakres:** tylko odczyt 32-bitowych rejestrów konfiguracyjnych PCI przez klasyczny mechanizm PCI Configuration Mechanism 1 oraz ograniczona enumeracja pojedynczej magistrali.  
 **Branch:** `feature/pci-config-readonly-mech1`  
 **Baza:** `fix/pci-incomplete-boot-protocol`, commit bazowy `517eab2aec384b83d90ed018bb214b59f1491c48`.
 
@@ -17,12 +17,17 @@
 
 Zmiany obejmują:
 - `include/vgk_pci_config.h` — typy wyniku i kontrakt transportu wejścia/wyjścia;
+- `include/vgk_pci_scan.h` — jawny kontrakt skanowania jednej magistrali;
 - `src/pci_config.c` — walidacja parametrów i tylko-odczytowa transakcja Mechanism 1;
 - `src/pci_config_x86.c` — backend x86-64 dla portów CF8/CFC i zachowanie lokalnego stanu IF;
 - `tests/test_pci_config.c` — testy z symulowanym transportem;
-- `Makefile` — kompilacja modułów w obrazie jądra, nowy cel testowy i dołączenie testu do `native-kernel-test`.
+- `include/vgk_pci_scan.h` i `src/pci_scan.c` — ograniczona enumeracja jednej magistrali, z rozpoznawaniem funkcji wielofunkcyjnych;
+- `tests/test_pci_scan.c` — testy enumeracji na symulowanym transporcie;
+- `Makefile` — kompilacja modułów w obrazie jądra, nowe cele testowe i dołączenie ich do `native-kernel-test`.
 
 Moduł obsługuje wyłącznie segment PCI 0 oraz wyrównane odczyty 32-bitowe z konwencjonalnego obszaru konfiguracji 256 bajtów (offsety 0x00–0xFC). Odczyt używa zapisu selektora adresu do portu CF8, a następnie odczytu danych z CFC. Nie wykonuje zapisu do rejestrów konfiguracyjnych urządzenia.
+
+Drugi etap dodaje skanowanie **jednej, jawnie wskazanej magistrali**. Skaner sprawdza funkcję 0 każdego z 32 urządzeń; funkcje 1–7 sprawdza tylko wtedy, gdy bit wielofunkcyjności w nagłówku funkcji 0 jest ustawiony. Dla obecnej funkcji pobiera identyfikator producenta/urządzenia, klasę/podklasę/interfejs/revision oraz typ nagłówka. Mostki PCI są jedynie zapisywane jako rekordy — skaner nie przechodzi automatycznie do kolejnych magistral. Wynik rozróżnia pełny skan, niepełny skan (błąd odczytu) i zbyt małą pojemność bufora.
 
 Backend x86 jest inicjalizowany przez wypełnienie tabeli funkcji; sama inicjalizacja nie wykonuje instrukcji wejścia/wyjścia. Funkcje portowe wykonują uprzywilejowane instrukcje x86 i mogą być użyte wyłącznie w odpowiednim kontekście jądra. Moduł nie jest jeszcze wywoływany podczas zwykłego startu VGK i nie skanuje magistrali automatycznie.
 
@@ -68,9 +73,10 @@ Numery te należą do aneksu rekonstrukcyjnego i nie są przedstawiane jako potw
 3. **Zapis:** do portu CF8 zapisywany jest wyłącznie selektor adresu. Nie ma funkcji zapisu do danych konfiguracyjnych urządzenia.
 4. **Sekwencja:** CF8 i CFC są używane wewnątrz jednej transakcji. Backend odczytuje RFLAGS i wymaga, aby lokalna flaga IF była już wyzerowana; jeśli przerwania są włączone, odmawia dostępu. Nie wykonuje CLI ani STI i nie zmienia stanu IF.
 5. **SMP:** backend jest przeznaczony wyłącznie dla BSP, dopóki VGK nie ma synchronizacji międzyprocesorowej. Kontrola IF nie blokuje innego rdzenia. Nie wolno używać tego backendu równolegle na wielu CPU.
-6. **Brak automatycznej aktywacji:** zwykła ścieżka startowa nie inicjalizuje backendu i nie odczytuje sprzętu. Nie włącza bus mastering, MSI/MSI-X, DMA, BAR, MMIO ani przerwań urządzeń.
-7. **Brak sterowników:** nie dodano enumeratora jądrowego, rejestru urządzeń, sterownika dysku, USB, sieci, audio ani GPU.
-8. **Brak ECAM:** rozszerzona przestrzeń PCIe, MCFG i wiele segmentów pozostają poza zakresem.
+6. **Zakres enumeracji:** skaner bada tylko magistralę wskazaną przez wywołującego. Nie przeszukuje całej przestrzeni magistral, nie podąża za mostkami i nie uruchamia się automatycznie podczas startu. Błąd odczytu oznacza wynik INCOMPLETE, a nie deklarację kompletnego spisu.
+7. **Brak automatycznej aktywacji:** zwykła ścieżka startowa nie inicjalizuje backendu i nie odczytuje sprzętu. Nie włącza bus mastering, MSI/MSI-X, DMA, BAR, MMIO ani przerwań urządzeń.
+8. **Brak sterowników:** nie dodano enumeratora jądrowego, rejestru urządzeń, sterownika dysku, USB, sieci, audio ani GPU.
+9. **Brak ECAM:** rozszerzona przestrzeń PCIe, MCFG i wiele segmentów pozostają poza zakresem.
 
 ## 5. Testy i dowody
 
@@ -80,11 +86,16 @@ Dodano testy symulowanego transportu:
 - segment niezerowy, urządzenie poza zakresem, funkcja poza zakresem;
 - niezgodny offset i próba wejścia do obszaru rozszerzonego;
 - błędy zapisu selektora i odczytu danych;
+- enumeracja jednej magistrali, urządzeń jednofunkcyjnych i wielofunkcyjnych;
+- pomijanie nieobecnych funkcji i zachowanie informacji o numerach BDF;
+- jawny wynik niekompletnego skanu po błędzie odczytu;
+- jawny wynik przepełnienia bufora wynikowego;
+- sprawdzenie, że skaner nie zapisuje do portu danych CFC;
 - domknięcie transakcji przy błędach transportu;
 - odmowa transakcji, gdy warunek IF=0 nie jest spełniony;
 - brak wymaganych callbacków i argumentów.
 
-Cel `pci-config-test` jest dołączony do `native-kernel-test`. Backend x86-64 jest kompilowany i linkowany do zwykłego obrazu jądra. Test hostowy korzysta z symulowanych callbacków i nie wykonuje uprzywilejowanego I/O.
+Cele `pci-config-test` i `pci-scan-test` są dołączone do `native-kernel-test`. Backend x86-64, warstwa odczytu i skaner jednej magistrali są kompilowane i linkowane do zwykłego obrazu jądra. Testy hostowe korzystają z symulowanych callbacków i nie wykonują uprzywilejowanego I/O. Skaner nie jest jeszcze wywoływany podczas zwykłego startu VGK.
 
 **Status testów przy przygotowaniu PR:** nie uruchomiono lokalnej kompilacji ani testów. Automatyczny CI został uruchomiony po otwarciu PR.
 
@@ -110,3 +121,12 @@ Pierwszy przebieg CI na wcześniejszym SHA został zatrzymany przez kontrolę ob
 Zmiana realizuje ograniczony, zgodny z architekturą x86-64 fundament odczytu konfiguracji PCI, ale nie stanowi kompletnego podsystemu PCI ani sterownika urządzeń. Nie zmienia wymagań nadrzędnych, ABI rozruchowego, danych `VGK_BOOT_INFO`, mechanizmu uruchamiania ani zachowania zwykłej ścieżki startowej.
 
 Kontrola jest oceną statyczną zakresu i zgodności z dostępnym dokumentem. Ponieważ część punktów 1–59 ma status rekonstrukcji redakcyjnej, nie przypisuje się im niepotwierdzonego literalnego brzmienia ani nie deklaruje się pełnego potwierdzenia oryginalnej listy. Zmiana pozostaje propozycją w PR do czasu przeglądu, wyników testów i decyzji właściciela.
+
+
+## 8. Ograniczenia etapu enumeracji magistrali
+
+- Jest to skan pojedynczej magistrali wskazanej przez kod wywołujący, a nie pełna enumeracja całej hierarchii PCI.
+- Skaner nie czyta ani nie zmienia BAR, nie oblicza rozmiarów BAR i nie mapuje MMIO.
+- Skaner nie aktywuje funkcji, nie ustawia bitu bus mastering, nie konfiguruje MSI/MSI-X i nie uruchamia DMA.
+- Nie ma jeszcze blokady SMP; natywny backend odmawia pracy, jeśli lokalne IF jest ustawione, ale nie chroni to przed innym CPU.
+- Zwykła ścieżka startowa nie wywołuje skanera. To osobny, jawny interfejs do dalszej integracji po przeglądzie.
