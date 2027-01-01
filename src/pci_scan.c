@@ -65,12 +65,14 @@ VGK_PCI_SCAN_RESULT vgk_pci_scan_bus_mech1(
     size_t found = 0U;
     int incomplete = 0;
 
-    if (count == 0 || io == 0 || io->write_port32 == 0 ||
+    if (count == 0)
+        return VGK_PCI_SCAN_INVALID_ARGUMENT;
+    *count = 0U;
+
+    if (io == 0 || io->write_port32 == 0 ||
         io->read_port32 == 0 || io->begin_transaction == 0 ||
         io->end_transaction == 0 || (capacity != 0U && out == 0))
         return VGK_PCI_SCAN_INVALID_ARGUMENT;
-
-    *count = 0U;
     if (segment != 0U)
         return VGK_PCI_SCAN_UNSUPPORTED_SEGMENT;
 
