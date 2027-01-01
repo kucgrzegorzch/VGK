@@ -123,7 +123,15 @@ Zmiana realizuje ograniczony, zgodny z architekturą x86-64 fundament odczytu ko
 Kontrola jest oceną statyczną zakresu i zgodności z dostępnym dokumentem. Ponieważ część punktów 1–59 ma status rekonstrukcji redakcyjnej, nie przypisuje się im niepotwierdzonego literalnego brzmienia ani nie deklaruje się pełnego potwierdzenia oryginalnej listy. Zmiana pozostaje propozycją w PR do czasu przeglądu, wyników testów i decyzji właściciela.
 
 
-## 8. Ograniczenia etapu enumeracji magistrali
+## 8. Wyniki CI dla etapu skanowania magistrali
+
+Dla kodu na SHA `8f563f1db9f923be9eb07f6e983c926641de92f5`:
+- [VGK Native UEFI Stage 0 — run 53150304286](https://github.com/kucgrzegorzch/VGK/actions/runs/53150304286): krok **Validate native VGK kernel ELF** zakończył się SUCCESS. Krok wykonuje `make native-kernel-test`, a ten cel obejmuje `pci-config-test` i nowy `pci-scan-test`. Pełny workflow nadal wykonuje pozostałe próby QEMU; w chwili zapisu tej notatki nie był jeszcze zakończony.
+- [VGK APIC MMIO integration tests — run 53150304347](https://github.com/kucgrzegorzch/VGK/actions/runs/53150304347): SUCCESS.
+- Wcześniejszy pełny przebieg [run 53150062595](https://github.com/kucgrzegorzch/VGK/actions/runs/53150062595) zakończył się SUCCESS i w logu potwierdził komunikaty `OK: PCI mechanism-1 read-only addressing, validation and serialization` oraz `OK: bounded PCI bus scan, multifunction discovery and read-only inventory`. Był to SHA `498630374e8e461f3f65de6ee5c5f6adbafa7b77`, przed ostatnią drobną korektą zerowania licznika dla błędnego argumentu.
+- Żaden z powyższych przebiegów QEMU nie wywołuje jeszcze nowego skanera magistrali jako testu sprzętowego. Nie wykonano skanowania na fizycznym komputerze.
+
+## 9. Ograniczenia etapu enumeracji magistrali
 
 - Jest to skan pojedynczej magistrali wskazanej przez kod wywołujący, a nie pełna enumeracja całej hierarchii PCI.
 - Skaner nie czyta ani nie zmienia BAR, nie oblicza rozmiarów BAR i nie mapuje MMIO.
