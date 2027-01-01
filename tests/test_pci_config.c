@@ -47,12 +47,23 @@ static int fake_read(void *context, uint16_t port, uint32_t *value)
     return 0;
 }
 
-static uintptr_t fake_enter(void *context)
+static int fake_begin(void *context, uintptr_t *state)
 {
     FAKE_IO *fake = (FAKE_IO *)context;
+    if (state == 0)
+        return -1;
     ++fake->enters;
     fake->critical = 1;
-    return fake->token;
+    *state = fake->token;
+    return 0;
+}
+
+static int fake_begin_reject(void *context, uintptr_t *state)
+{
+    FAKE_IO *fake = (FAKE_IO *)context;
+    (void)state;
+    ++fake->enters;
+    return -1;
 }
 
 static void fake_leave(void *context, uintptr_t state)
@@ -71,8 +82,8 @@ static void setup(VGK_PCI_CONFIG_IO *io, FAKE_IO *fake)
     io->context = fake;
     io->write_port32 = fake_write;
     io->read_port32 = fake_read;
-    io->enter_critical = fake_enter;
-    io->leave_critical = fake_leave;
+    io->begin_transaction = fake_begin;
+    io->end_transaction = fake_leave;
 }
 
 int main(void)
@@ -135,7 +146,15 @@ int main(void)
     CHECK(fake.leaves == 1U && value == 0U, "read failure did not restore critical state");
 
     setup(&io, &fake);
-    io.enter_critical = 0;
+    io.begin_transaction = fake_begin_reject;
+    result = vgk_pci_config_mech1_read32(&io, 0U, 0U, 0U, 0U, 0U, &value);
+    CHECK(result == VGK_PCI_CONFIG_NOT_QUIESCENT,
+          "non-quiescent CPU state was not rejected");
+    CHECK(fake.writes == 0U && fake.reads == 0U && fake.leaves == 0U,
+          "rejected transaction performed I/O or called end callback");
+
+    setup(&io, &fake);
+    io.begin_transaction = 0;
     result = vgk_pci_config_mech1_read32(&io, 0U, 0U, 0U, 0U, 0U, &value);
     CHECK(result == VGK_PCI_CONFIG_INVALID_ARGUMENT,
           "missing serialization callback was accepted");
