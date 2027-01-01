@@ -24,7 +24,7 @@ VGK_PCI_CONFIG_RESULT vgk_pci_config_mech1_read32(
     *value = 0;
 
     if (io == 0 || io->write_port32 == 0 || io->read_port32 == 0 ||
-        io->enter_critical == 0 || io->leave_critical == 0 ||
+        io->begin_transaction == 0 || io->end_transaction == 0 ||
         device > 31U || function > 7U ||
         offset > VGK_PCI_CONFIG_MAX_OFFSET || (offset & 3U) != 0U)
         return VGK_PCI_CONFIG_INVALID_ARGUMENT;
@@ -43,13 +43,14 @@ VGK_PCI_CONFIG_RESULT vgk_pci_config_mech1_read32(
      * one caller-provided critical section so another local execution path
      * cannot replace the selector between the two port operations.
      */
-    critical_state = io->enter_critical(io->context);
+    if (io->begin_transaction(io->context, &critical_state) != 0)
+        return VGK_PCI_CONFIG_NOT_QUIESCENT;
     status = io->write_port32(
         io->context, VGK_PCI_CONFIG_ADDRESS_PORT, address);
     if (status == 0)
         status = io->read_port32(
             io->context, VGK_PCI_CONFIG_DATA_PORT, &data);
-    io->leave_critical(io->context, critical_state);
+    io->end_transaction(io->context, critical_state);
 
     if (status != 0)
         return VGK_PCI_CONFIG_IO_ERROR;
