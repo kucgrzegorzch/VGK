@@ -86,7 +86,15 @@ Dodano testy symulowanego transportu:
 
 Cel `pci-config-test` jest dołączony do `native-kernel-test`. Backend x86-64 jest kompilowany i linkowany do zwykłego obrazu jądra. Test hostowy korzysta z symulowanych callbacków i nie wykonuje uprzywilejowanego I/O.
 
-**Status testów przy przygotowaniu PR:** nie uruchomiono lokalnej kompilacji, testów, CI ani QEMU. Oczekiwane jest automatyczne wykonanie workflow po otwarciu PR; wynik należy odnotować osobno. Test symulowany nie jest dowodem działania na fizycznym sprzęcie.
+**Status testów przy przygotowaniu PR:** nie uruchomiono lokalnej kompilacji ani testów. Automatyczny CI został uruchomiony po otwarciu PR.
+
+**Wynik CI dla kodu na SHA `716c291705dcb23e32884e2a319485ce02163c06`:**
+- [VGK Native UEFI Stage 0 — run 53149118692](https://github.com/kucgrzegorzch/VGK/actions/runs/53149118692): **SUCCESS**. Zbudowano zwykły obraz jądra wraz z nowymi modułami; `native-kernel-test` przeszedł, w tym `pci-config-test`; kontrola obrazu jądra nie wykryła zabronionej instrukcji STI ani zapisu do CR0/CR3/CR4; testy istniejących ścieżek QEMU, w tym startu UEFI, odczytu stanu stronicowania oraz kontrolowanych #PF/#DF, przeszły.
+- [VGK APIC MMIO integration tests — run 53149118802](https://github.com/kucgrzegorzch/VGK/actions/runs/53149118802): **SUCCESS**.
+
+Pierwszy przebieg CI na wcześniejszym SHA został zatrzymany przez kontrolę obrazu z powodu instrukcji STI w pierwszej wersji backendu. Zmieniono projekt: backend nie zmienia IF, lecz odmawia transakcji, jeśli lokalne przerwania nie są już wyłączone. Kolejny przebieg na wskazanym SHA zakończył się powodzeniem.
+
+**Granica dowodu:** CI potwierdza kompilację, testy symulowanego transportu i zgodność obrazu jądra. QEMU uruchomił istniejące ścieżki jądra, ale nie wywoływał nowego odczytu konfiguracji PCI na urządzeniu. Nie wykonano odczytu PCI na fizycznym sprzęcie. Test symulowany nie jest dowodem działania na fizycznym sprzęcie.
 
 ## 6. Wymagane dalsze kroki przed rozszerzeniem
 
