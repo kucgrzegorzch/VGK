@@ -993,3 +993,179 @@ Projekt czytnika jest gotowy do implementacji dopiero wtedy, gdy:
 ### 26.10. Kontrola zgodności dokumentacyjnej
 
 Rozdział dokumentuje wymagania dla przyszłego, niezależnego czytnika. Nie zmienia buildera, nie aktywuje tablic i nie rozszerza bieżącego zestawu obsługiwanych flag. Zachowuje czteropoziomowy, 4-KiB format aktualnej implementacji oraz odrzucanie dużych stron. Jest to kontrola zgodności samego projektu dokumentacyjnego, nie potwierdzenie zgodności implementacji całego VGK z pełną listą założeń nadrzędnych.
+
+## 27. Katalog testów negatywnych niezależnego czytnika
+
+### 27.1. Cel i granice
+
+Rozdział przekłada wymagania z rozdziałów 25–26 na katalog przypadków testowych. Każdy test negatywny ma pracować na osobnej, kontrolowanej kopii syntetycznych tablic albo kopii tablic wytworzonych przez builder. Test nie może uszkadzać aktywnego korzenia procesora, tablic firmware ani pamięci używanej przez działające jądro.
+
+Wszystkie przypadki opisane poniżej są **projektem testów**. Nie zostały zaimplementowane ani uruchomione. Nie oznacza to, że aktualny builder wykrywa wszystkie te uszkodzenia: jego zadaniem jest tworzenie mapowań, a niezależny czytnik dopiero ma kontrolować ich wynik.
+
+Testy muszą zwracać wynik jednoznaczny i rozróżniać co najmniej:
+- **PASS** — badany przypadek spełnił oczekiwane kryterium;
+- **FAIL** — wykryto błąd danych lub mapowania;
+- **NIEZWERYFIKOWANY** — brakuje wiarygodnych danych, konfiguracji CPU, korzenia albo resolvera, więc nie wolno ogłaszać sukcesu.
+
+W teście negatywnym PASS oznacza, że czytnik poprawnie odrzucił celowo uszkodzone dane. Nie oznacza, że uszkodzone mapowanie jest poprawne.
+
+### 27.2. Zasady przygotowania mutacji
+
+1. Najpierw należy zbudować znany, poprawny zestaw tablic testowych i sprawdzić go testami pozytywnymi.
+2. Każda mutacja zmienia dokładnie jeden wskazany warunek, o ile przypadek nie opisuje jawnie kombinacji błędów.
+3. Dla każdej mutacji należy zachować niezmienioną kopię bazową i zapisać identyfikator mutacji.
+4. Czytnik musi zakończyć kontrolę bezpiecznie: nie może dereferencjonować niezweryfikowanego adresu ani kontynuować ścieżki po błędzie.
+5. Raport powinien zawierać: identyfikator testu, korzeń, obiekt, adres wirtualny, oczekiwany adres fizyczny, poziom tablicy, zmieniony warunek, oczekiwany kod błędu i wynik.
+6. Jeśli jednocześnie występuje kilka błędów, test podstawowy ma wskazywać jeden błąd kontrolowany. Dodatkowe testy kombinowane mogą sprawdzać, czy czytnik pozostaje bezpieczny, ale nie powinny wymagać jednej kolejności zgłaszania błędów, dopóki kontrakt jej nie ustali.
+7. Indeksy wpisów muszą wynikać z badanego adresu wirtualnego. Nie wolno „naprawiać” nieprawidłowego indeksu przez odczyt innej strony.
+
+### 27.3. Macierz negatywnych testów strukturalnych
+
+| ID | Mutacja kopii tablic | Miejsce wykrycia | Oczekiwany wynik |
+|---|---|---|---|
+| STR-01 | Wyzerowanie Present we wpisie PML4 używanym przez obiekt | PML4 | FAIL: brak wpisu |
+| STR-02 | Wyzerowanie Present we wpisie PDPT | PDPT | FAIL: brak wpisu |
+| STR-03 | Wyzerowanie Present we wpisie PD | PD | FAIL: brak wpisu |
+| STR-04 | Wyzerowanie Present we wpisie PT | PT / liść | FAIL: brak mapowania strony |
+| STR-05 | Wpis pośredni wskazuje stronę nieosiągalną przez resolver | Poziom wskazujący następną tablicę | FAIL: brak translacji strony tablicy |
+| STR-06 | Wpis pośredni wskazuje adres poza dozwoloną pulą | Poziom wskazujący następną tablicę | FAIL: strona poza pulą |
+| STR-07 | Adres strony tablicy nie jest wyrównany do 4 KiB | PML4/PDPT/PD | FAIL: błędne wyrównanie |
+| STR-08 | Resolver zwraca błąd albo mapuje tylko część wymaganych 4096 bajtów | Przed odczytem tablicy | FAIL: niepełna strona |
+| STR-09 | Ustawienie PS na poziomie PDPT | PDPT | FAIL: nieobsługiwany duży liść |
+| STR-10 | Ustawienie PS na poziomie PD | PD | FAIL: nieobsługiwany duży liść |
+| STR-11 | Ustawienie bitu zarezerwowanego w wpisie pośrednim | Poziom wpisu | FAIL: bit zarezerwowany |
+| STR-12 | Ustawienie bitu zarezerwowanego w liściu PT | PT | FAIL: bit zarezerwowany |
+| STR-13 | Ustawienie bitu adresu powyżej wykrytej szerokości fizycznej | Dowolny wpis z adresem | FAIL: adres poza MAXPHYADDR |
+| STR-14 | Korzeń nie jest wyrównany do 4 KiB | Przed pierwszym odczytem | FAIL: nieprawidłowy korzeń |
+| STR-15 | Korzeń leży poza dozwolonym obszarem albo resolverem | Przed pierwszym odczytem | FAIL: korzeń niedostępny |
+| STR-16 | Wpis pośredni tworzy powrót do przodka tej samej ścieżki | Podczas przejścia | FAIL: cykl |
+| STR-17 | Wpisy różnych gałęzi legalnie współdzielą tę samą stronę tablicy | Kontrola całego grafu | PASS: współdzielenie bez cyklu, jeśli kontrakt na to pozwala |
+| STR-18 | Ten sam adres tablicy jest osiągany w sposób tworzący cykl w grafie | Kontrola całego grafu | FAIL: cykl osiągalnych tablic |
+| STR-19 | Zmiana wpisu pośredniego na adres strony już użytej jako tablica na innym poziomie, z niezgodną interpretacją | Kontrola struktury | FAIL: niezgodna struktura / cykl lub konflikt poziomów |
+| STR-20 | Uszkodzenie strony tablicy powoduje niezgodny indeks albo odczyt poza 512 wpisami | Odczyt wpisu | FAIL: nieprawidłowy indeks; bez odczytu poza stroną |
+
+Test STR-17 wymaga ważnego rozróżnienia: samo współdzielenie strony tablicy przez różne ścieżki nie jest automatycznie cyklem. Czytnik nie może odrzucać poprawnego grafu tylko dlatego, że ta sama strona jest osiągalna z więcej niż jednego miejsca. Musi natomiast wykryć powrót do przodka bieżącej ścieżki oraz niezgodną interpretację poziomu. Kontrakt powinien określić, czy współdzielenie stron przez różne gałęzie jest dopuszczone przez format VGK.
+
+### 27.4. Macierz adresów i kompletności mapowania
+
+| ID | Mutacja lub błąd wejścia | Obiekt / zakres | Oczekiwany wynik |
+|---|---|---|---|
+| MAP-01 | Usunięcie mapowania pierwszej strony obiektu | Pierwsza strona po zaokrągleniu zakresu | FAIL: brak początku obiektu |
+| MAP-02 | Usunięcie mapowania strony środkowej | Wnętrze obiektu | FAIL: luka w zakresie |
+| MAP-03 | Usunięcie mapowania ostatniej strony | Ostatnia strona po zaokrągleniu zakresu | FAIL: brak końca obiektu |
+| MAP-04 | Zmiana adresu fizycznego liścia na inną stronę | Dowolna strona obiektu | FAIL: niezgodny adres fizyczny |
+| MAP-05 | Zmiana adresu wirtualnego w manifeście | Wpis manifestu | FAIL: opis nie odpowiada sprawdzanej mapie |
+| MAP-06 | Zmiana oczekiwanego adresu fizycznego w manifeście | Wpis manifestu | FAIL: konflikt opisu z translacją |
+| MAP-07 | Zakres kończy się dokładnie na granicy strony | Obiekt testowy | PASS: kontrola nie dodaje niepotrzebnej strony |
+| MAP-08 | Obiekt zaczyna się wewnątrz strony i kończy w innej części strony | Pierwsza i ostatnia strona | PASS tylko po sprawdzeniu obu stron |
+| MAP-09 | Zakres obejmuje przejście przez granicę indeksu PT/PD/PDPT/PML4 | Strony po obu stronach granicy | PASS dla poprawnych mapowań; FAIL po usunięciu dowolnej strony |
+| MAP-10 | Dodanie długości do adresu powoduje przepełnienie | Manifest | FAIL: przepełnienie zakresu |
+| MAP-11 | Początek lub koniec zakresu nie jest kanoniczny dla trybu czteropoziomowego | Manifest | FAIL: adres niekanoniczny |
+| MAP-12 | Długość obiektu wynosi zero | Manifest | FAIL: pusty zakres |
+| MAP-13 | Strona końcowa po zaokrągleniu wykracza poza obsługiwany zakres fizyczny | Manifest / translacja | FAIL: zakres poza limitem |
+| MAP-14 | Dwa obiekty opisują ten sam zakres sprzecznymi adresami fizycznymi | Manifest | FAIL: konflikt manifestu |
+
+Zakres częściowo zajmujący stronę musi być sprawdzany po zaokrągleniu początku w dół i końca w górę. Kontrola musi uwzględniać każdą stronę pomiędzy nimi, a nie tylko początek i koniec.
+
+### 27.5. Macierz uprawnień efektywnych
+
+| ID | Mutacja | Klasa obiektu | Oczekiwany wynik |
+|---|---|---|---|
+| PER-01 | Usunięcie Write z liścia lub poziomu pośredniego | Obiekt wymagający RW | FAIL: brak wymaganego zapisu |
+| PER-02 | Dodanie Write do liścia | Obiekt wymagający RO | FAIL: nadmiarowe prawo zapisu |
+| PER-03 | Dodanie Write do poziomu pośredniego, który rozszerza prawa ścieżki | Obiekt RO | FAIL, jeżeli efektywne prawa przekraczają manifest |
+| PER-04 | Usunięcie NX z liścia | Dane wymagające NX | FAIL: dane stają się wykonywalne |
+| PER-05 | Dodanie NX na poziomie pośrednim | Kod wymagający wykonania | FAIL: wykonanie zablokowane na ścieżce |
+| PER-06 | Wpis liściowy ma jednocześnie Write i brak NX | Dowolny obiekt | FAIL: W+X |
+| PER-07 | Ustawienie U/S w którymkolwiek wpisie ścieżki obiektu jądra | Obiekt supervisor-only | FAIL: niedozwolony dostęp użytkownika |
+| PER-08 | Prawa liścia są poprawne, ale prawa efektywne ścieżki są zbyt szerokie | Obiekt RO lub NX | FAIL: nadmiarowe prawa efektywne |
+| PER-09 | NX ustawione, ale konfiguracja nie potwierdza obsługi NX lub EFER.NXE | Każdy obiekt zależny od NX | NIEZWERYFIKOWANY albo FAIL konfiguracji; nigdy PASS ochrony NX |
+| PER-10 | Konfiguracja wymaga NX, ale CPU nie obsługuje NX | Cały zestaw | FAIL warunku wstępnego |
+| PER-11 | Manifest wymaga RW+NX dla puli tablic, a odczyt wykazuje RO albo wykonywalność | Pula tablic | FAIL: prawa niezgodne |
+| PER-12 | Manifest wymaga praw kodu RX, a odczyt wykazuje NX lub Write | Segment kodu | FAIL: prawa niezgodne |
+
+Czytnik musi wyliczać prawa efektywne z całej ścieżki. Nie wolno zakładać, że prawidłowy wpis PT wystarcza, jeśli wpis nadrzędny ogranicza dostęp albo rozszerza go ponad wymagania manifestu. Dokładna lista flag dopuszczonych na każdym poziomie musi być zatwierdzona w kontrakcie formatu VGK; test nie może arbitralnie akceptować flag tylko dlatego, że procesor je zna.
+
+### 27.6. Macierz aliasów fizycznych i atrybutów pamięci
+
+| ID | Mutacja | Oczekiwany wynik |
+|---|---|---|
+| ALS-01 | Ta sama strona fizyczna występuje pod dwoma adresami wirtualnymi z różnymi prawami Write | FAIL: konflikt praw aliasu |
+| ALS-02 | Ta sama strona fizyczna jest jednocześnie wykonywalna i zapisywalna przez różne aliasy | FAIL: naruszenie W^X przez alias |
+| ALS-03 | Ta sama strona ma różne atrybuty PCD/PWT w aliasach | FAIL: konflikt typu pamięci, jeśli kontrakt zabrania takiej kombinacji |
+| ALS-04 | Dwa aliasy mają identyczne prawa i identyczne atrybuty pamięci | PASS, jeśli jawny kontrakt dopuszcza taki alias |
+| ALS-05 | Dwa obiekty manifestu nakładają się fizycznie, lecz deklarują różne klasy lub prawa | FAIL: konflikt manifestu / aliasu |
+| ALS-06 | Alias wskazuje tę samą stronę, ale poza dozwolonym zakresem obiektów | FAIL: nieautoryzowany alias albo NIEZWERYFIKOWANY, jeśli brak kompletnego skanu |
+
+Samo porównanie praw W/R/X nie wystarcza do zatwierdzenia aliasu. Atrybuty pamięci podręcznej i klasy zwykłej pamięci/MMIO muszą być rozpatrywane zgodnie z osobnym kontraktem. Nie należy automatycznie przenosić zasad zwykłego RAM na framebuffer ani okna MMIO.
+
+### 27.7. Macierz manifestu
+
+| ID | Mutacja manifestu | Oczekiwany wynik |
+|---|---|---|
+| MAN-01 | Pominięcie obiektu wymaganego do przejścia | FAIL: brak wymaganego obiektu |
+| MAN-02 | Pusta nazwa lub brak wymaganego identyfikatora obiektu | FAIL: niekompletny manifest |
+| MAN-03 | Długość równa zero | FAIL: pusty zakres |
+| MAN-04 | Duplikat tego samego obiektu z identycznymi danymi | FAIL albo jawnie zdefiniowana deduplikacja; polityka musi być ustalona przed implementacją |
+| MAN-05 | Duplikat obiektu z różnymi prawami lub adresami | FAIL: konflikt wpisów |
+| MAN-06 | Obiekt wymagany w obu korzeniach oznaczony tylko dla jednego | FAIL: niepełny zakres porównania |
+| MAN-07 | Wymagane prawa zawierają jednocześnie Write i Execute | FAIL: manifest narusza W^X |
+| MAN-08 | Adres lub długość nie pochodzi z dozwolonego źródła builda | FAIL: niewiarygodne pochodzenie danych |
+| MAN-09 | Brak symbolu albo segmentu ELF, z którego manifest ma pobrać zakres | NIEZWERYFIKOWANY lub FAIL danych wejściowych; nie wolno zastępować go zgadywaną stałą |
+| MAN-10 | Obiekt ma kilka podzakresów o różnych prawach, ale manifest opisuje je jako jeden sprzeczny zakres | FAIL: niejednoznaczne prawa |
+
+Przed implementacją trzeba rozstrzygnąć politykę identycznych duplikatów. Najbezpieczniejszym wariantem jest odrzucanie duplikatów, dopóki jawny kontrakt nie określi kontrolowanej deduplikacji.
+
+### 27.8. Testy pozytywne i kontrolne
+
+Testy negatywne nie mogą być jedyną miarą jakości czytnika. Każda grupa mutacji musi mieć odpowiadający jej zestaw poprawnych przypadków, aby uniknąć czytnika, który odrzuca wszystko.
+
+Minimalny zestaw pozytywny:
+1. Poprawny korzeń z pojedynczym mapowaniem 4 KiB.
+2. Poprawny zakres wielostronicowy z ciągłymi adresami fizycznymi.
+3. Poprawny zakres zaczynający się i kończący wewnątrz stron.
+4. Poprawne mapowania przecinające każdą granicę poziomu tablic.
+5. Poprawne prawa RX, RW+NX i RO+NX, zgodne z manifestem.
+6. Poprawny korzeń z wieloma obiektami i współdzielonymi stronami tablic, jeśli współdzielenie zostanie dopuszczone w kontrakcie.
+7. Poprawny alias fizyczny z identycznymi prawami i atrybutami, jeśli aliasy zostaną dopuszczone.
+8. Poprawne dwie niezależne struktury korzeni, które mapują ten sam obiekt zgodnie z manifestem.
+9. Poprawny przypadek, w którym brak danych o rzeczywistym korzeniu firmware skutkuje NIEZWERYFIKOWANY, a nie fałszywym PASS.
+10. Poprawny raport wskazujący osobno wynik walidacji strukturalnej i manifestu.
+
+### 27.9. Podział zestawów testowych i kolejność wdrażania
+
+Testy należy rozdzielić, aby awaria jednej warstwy nie ukrywała błędu innej:
+
+1. **Testy manifestu** — walidują nazwy, zakresy, przepełnienia, kanoniczność, źródła adresów, prawa i duplikaty; nie odczytują tablic.
+2. **Testy strukturalne czytnika** — używają syntetycznego korzenia i kontrolowanego resolvera; sprawdzają poziomy, flagi, wyrównanie, pulę, cykle i bezpieczne zakończenie.
+3. **Testy translacji pojedynczego obiektu** — przechodzą wszystkie strony zakresu i porównują adresy fizyczne oraz prawa efektywne z manifestem.
+4. **Testy dwóch korzeni modelowych** — sprawdzają niezależnie każdy korzeń i porównują oba wyniki z tym samym manifestem.
+5. **Integracja z rzeczywistym builderem VGK** — czyta tablice utworzone przez builder i weryfikuje je niezależnym algorytmem; nie zmienia rejestrów CPU.
+6. **Integracja z rzeczywistym źródłem korzenia dotychczasowego** — dopiero po określeniu bezpiecznego dostępu i czasu życia tych tablic; model syntetyczny nie może być raportowany jako pomiar firmware.
+7. **Test wykonawczy aktywacji CR3** — pozostaje odrębnym projektem wymagającym osobnej zgody, procedury odzyskiwania i testów QEMU/OVMF oraz sprzętowych. Nie jest objęty tym katalogiem.
+
+### 27.10. Kryteria akceptacji katalogu i raportu
+
+Katalog będzie gotowy do implementacji, gdy:
+- każdy test ma stabilny identyfikator, pojedynczą mutację bazową i jednoznaczny oczekiwany wynik;
+- błędy strukturalne, adresowe, uprawnień, aliasów i manifestu są rozdzielone;
+- współdzielenie stron tablic jest odróżnione od cyklu;
+- wszystkie poziomy PML4, PDPT, PD i PT są objęte testami;
+- sprawdzane są pierwsza, środkowa i ostatnia strona zakresu;
+- testy pozytywne potwierdzają akceptację poprawnych mapowań;
+- testy działają na kopiach i nie zapisują CR3 ani rejestrów kontrolnych;
+- raport odróżnia PASS, FAIL i NIEZWERYFIKOWANY oraz wskazuje korzeń, obiekt, adres i poziom;
+- nie ma niejawnych założeń co do MAXPHYADDR, NXE, cache, aliasów i pochodzenia manifestu.
+
+**Status:** katalog testów negatywnych i pozytywnych — projekt dokumentacyjny, niezaimplementowany. Nie zmieniono kodu ani testów. Nie uruchamiano kompilacji, testów, CI, QEMU ani prób na sprzęcie. Nie aktywowano i nie przełączano CR3.
+
+### 27.11. Kontrola zgodności dokumentacyjnej
+
+Zmiana rozwija wyłącznie dokumentację audytu i opisuje przyszłe testy odporności czytnika. Nie zmienia zachowania buildera, nie rozszerza obsługiwanych poziomów ani flag, nie uznaje ochrony pamięci za aktywną i nie daje zgody na przełączenie CR3.
+
+**Punkty merytorycznie powiązane:** kontrola dotyczy roboczo wymagań mapowania, ochrony i izolacji pamięci, integralności danych, walidacji przed użyciem oraz bezpiecznego odrzucania nieprawidłowych operacji. Numery aneksu rekonstrukcyjnego 1–59 pozostają niepotwierdzone jako oryginalne numery punktów nadrzędnych; nie przypisuje się im statusu zatwierdzonych oryginałów.
+
+**Punkty niezmieniane:** pozostałe wymagania dokumentu nadrzędnego, w tym potwierdzone tytuły punktów 60 i 61 oraz zachowany zakres punktu 65, nie są zmieniane przez ten rozdział. Kontrola zgodności jest dokumentacyjna i nie stanowi dowodu pełnej zgodności implementacji całego VGK.
+
+**Wynik:** w zakresie tej zmiany nie wprowadzono konfliktu z udokumentowanymi ograniczeniami projektu. Pełna zgodność systemu z całym dokumentem głównym pozostaje niepotwierdzona.
+
