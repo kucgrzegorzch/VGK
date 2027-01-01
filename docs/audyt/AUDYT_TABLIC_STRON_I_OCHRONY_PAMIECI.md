@@ -1987,3 +1987,161 @@ Zmiana wyłącznie opisuje wymagania bezpieczeństwa stosów i luki istniejącej
 **Wynik:** w obecnym kodzie potwierdzono statyczne stosy 16 KiB i kontrolę ich układu, ale nie potwierdzono stron ochronnych ani testów przepełnienia. Ochrona przed przepełnieniem stosu pozostaje NIEZWERYFIKOWANA i wymaga osobnego projektu zmian linkera, buildera, czytnika i ścieżek awaryjnych.
 
 **Status prac:** tylko dokumentacja. Nie zmieniono kodu, linkera ani testów. Nie uruchamiano kompilacji, testów, CI, QEMU ani prób na fizycznym sprzęcie. CR3 pozostaje nieaktywowany.
+
+
+## 32. Granice segmentów ELF a strony ochronne — audyt kontraktu linkera, ładowacza i buildera
+
+### 32.1. Cel
+
+Rozdział sprawdza, czy obecny format obrazu ELF, linker, ładowacz UEFI, protokół `VGK_BOOT_INFO` i builder tablic stron potrafią zachować strony ochronne stosów jako rzeczywiście nieobecne mapowania.
+
+Najważniejszy wniosek: **obecny przepływ nie przenosi jawnej informacji o stronach ochronnych**. Segmenty ELF są walidowane i przydzielane całymi stronami, a builder mapuje zaokrąglony zakres segmentu. Nie istnieje w tym kontrakcie osobny typ zakresu „ma pozostać nieobecny”. Z tego powodu samo dopisanie stron ochronnych w linker script albo w symbolach nie wystarczy.
+
+### 32.2. Potwierdzone fakty — linker i ELF
+
+1. `linker-native.ld` definiuje trzy klasy PT_LOAD: `text` z flagami 5 (R+X), `rodata` z flagą 4 (R) oraz `data` z flagami 6 (R+W).
+2. Sekcje `.text`, `.rodata` i `.data` są wyrównywane do 4 KiB.
+3. Sekcja `.bss` jest oznaczona jako NOLOAD, ale należy do zapisywalnego segmentu `data`; obejmuje `*(COMMON)` i `*(.bss*)`. W konsekwencji obejmuje również `.bss.ist`.
+4. Linker nie definiuje osobnego segmentu PT_LOAD dla guard pages ani symboli rezerwujących nieobecne strony wokół stosów.
+5. Walidator `boot/uefi/elf_loader.c` akceptuje ograniczony zestaw PT_LOAD, wymaga zgodności VA=PA, baz fizycznych wyrównanych do 4 KiB, poprawnych zakresów, znanych flag i zakazuje W+X.
+6. Walidator odrzuca nakładające się segmenty oraz segmenty, których przydziały stronowe kolidują. Wymaga też, aby punkt wejścia znajdował się wewnątrz segmentu wykonywalnego.
+7. Plan ładowania zawiera dla każdego segmentu: offset pliku, adres fizyczny, rozmiar danych pliku, rozmiar pamięci, wyrównanie i flagi. Nie ma pola dla strony ochronnej, zakresu nieobecnego ani granicy stosu.
+8. `vgk_elf64_load_image` ponownie tworzy plan z obrazu ELF, porównuje go z planem dostarczonym przez wywołującego, przydziela strony, zeruje `p_memsz` i kopiuje `p_filesz`.
+9. Rozmiar przydziału jest zaokrąglany w górę do wielokrotności 4096 bajtów. Adapter UEFI używa `AllocatePages(AllocateAddress, EfiLoaderData, ...)` dla dokładnego adresu fizycznego.
+10. Struktura `VGK_KERNEL_SEGMENT` przekazywana w `VGK_BOOT_INFO` zawiera wyłącznie `physical_base`, `memory_size`, `flags` i pole zarezerwowane. Nie opisuje zakresów wyłączonych z mapowania.
+11. Walidator `VGK_BOOT_INFO` sprawdza wyrównanie segmentów, zakresy, flagi, brak W+X i kolizje po zaokrągleniu do stron. Nie ma w nim manifestu stron ochronnych.
+12. `src/kernel_native.c` przechodzi po segmentach z `VGK_BOOT_INFO` i mapuje każdy pełny zakres segmentu jako tożsamościowy. Prawa wynikają z flag segmentu.
+13. `vgk_paging_map_range` zaokrągla długość w górę do całych stron i mapuje każdą stronę zakresu. Nie przyjmuje listy wyłączeń.
+14. Publiczny nagłówek `vgk_paging.h` udostępnia inicjalizację, mapowanie pojedynczej strony, mapowanie zakresu i mapowanie MMIO. Nie udostępnia funkcji usuwania mapowania ani kontraktu jawnego nieobecnego zakresu.
+15. Builder pracuje na nieaktywnych czteropoziomowych tablicach. Po błędzie mapowania części zakresu dokumentacja API nakazuje odrzucić cały zestaw tablic, a nie próbować go ponownie używać.
+
+### 32.3. Konsekwencja dla stosów i stron ochronnych
+
+Aktualny przepływ jest spójny dla segmentów ELF jako obszarów do załadowania i mapowania, ale nie wystarcza do wyrażenia ochrony stosów przez guard pages.
+
+Jeżeli stos i jego potencjalna strona ochronna znajdą się wewnątrz tego samego PT_LOAD, obecny builder zmapuje cały zaokrąglony zakres segmentu. Jeżeli guard page zostanie umieszczona poza segmentem, obecny protokół nie przekazuje informacji, że ta strona ma pozostać nieobecna, a sam fakt braku przydziału fizycznego nie dowodzi braku mapowania VA w innym miejscu.
+
+Nie należy zatem:
+- dodawać guard page jako zwykłego bajtowego wypełnienia w `.bss`;
+- zakładać, że `NOLOAD` oznacza nieobecny wpis strony;
+- traktować wolnej strony fizycznej jako dowodu braku mapowania w tablicach;
+- zakładać, że rozdzielenie symboli w linkerze automatycznie rozdzieli PT_LOAD;
+- przedstawiać samej walidacji niepokrywających się segmentów jako walidacji stron ochronnych.
+
+### 32.4. Wymagany kontrakt obrazu w przyszłej zmianie
+
+Przed implementacją guard pages trzeba wybrać i formalnie zatwierdzić jeden model obrazu. Co najmniej dwa modele są możliwe:
+
+**Model A — osobne, jawne zakresy mapowane i nieobecne**
+- linker emituje dokładne granice segmentów użytecznych i rezerwowanych luk;
+- manifest wydania zawiera zakresy VA/PA, rozmiary, prawa i oczekiwany stan Present;
+- ładowacz weryfikuje brak kolizji między segmentami i lukami;
+- `VGK_BOOT_INFO` otrzymuje wersjonowane metadane zakresów, których nie wolno mapować;
+- builder mapuje segmenty użyteczne, a zakresy ochronne pozostawia bez Present;
+- niezależny czytnik sprawdza brak Present w każdym wymaganym korzeniu.
+
+**Model B — wydzielone obszary stosów poza segmentami ogólnymi**
+- stosy otrzymują osobne, jawne rekordy przydziału i mapowania;
+- ogólne segmenty ELF nie mogą obejmować stron stosów ani ich guard pages;
+- loader/builder zarządza stosami jako odrębnymi obiektami;
+- manifest i walidator wykrywają kolizje z segmentami, mapą pamięci, pulą tablic, MMIO i innymi obiektami;
+- niezależny czytnik sprawdza zarówno strony użyteczne, jak i nieobecne strony graniczne.
+
+Wybór modelu musi uwzględnić wspólny protokół UEFI/BIOS, zgodność wsteczną wersji `VGK_BOOT_INFO`, podpisywanie i walidację wydania oraz możliwość audytu bez zaufania do samego linkera. Nie należy teraz arbitralnie wybierać modelu ani zmieniać ABI.
+
+### 32.5. Wymagania dla linkera
+
+- Każdy stos ma otrzymać osobne symbole początku, końca i granic ochronnych.
+- Symbole muszą być kontrolowane przez asercje linkera: rozmiar, wyrównanie, kolejność i brak niezamierzonego nakładania.
+- Sekcje stosów nie mogą być automatycznie włączane do ogólnego zakresu BSS, jeśli powoduje to mapowanie guard pages.
+- Asercje muszą sprawdzać, czy zakresy ochronne nie należą do żadnego PT_LOAD po zaokrągleniu do stron.
+- Rozmieszczenie musi być weryfikowane na gotowym ELF, a nie wyłącznie na podstawie tekstu skryptu linkera.
+- Raport linkera lub niezależny analizator ELF powinien podawać dla każdego PT_LOAD: VA, PA, offset, `p_filesz`, `p_memsz`, flagi, `p_align`, zakres po zaokrągleniu do stron i sąsiednie luki.
+- Weryfikator powinien odrzucać lukę ochronną pokrytą choćby częściowo przez segment po zaokrągleniu do 4 KiB.
+
+### 32.6. Wymagania dla ładowacza i protokołu startowego
+
+Ładowacz musi sprawdzać spójność manifestu zakresów z rzeczywistym ELF przed alokacją:
+1. każdy segment jest poprawny, nie nakłada się i ma dozwolone prawa;
+2. każdy stos i każda strona ochronna mają jeden, jednoznaczny właścicielski rekord;
+3. żaden przydział stron segmentu nie obejmuje zakresu ochronnego;
+4. każda strona ochronna jest wyrównana i nie koliduje z żadnym innym obiektem;
+5. arytmetyka zaokrąglania do stron nie przepełnia się;
+6. po alokacji dokładny zakres przydzielonych stron jest zgodny z planem;
+7. błąd lub brak rekordu oznacza odrzucenie obrazu, nie domyślne mapowanie;
+8. wszystkie dane przekazane jądru są trwałe po `ExitBootServices` i nie zależą od wskaźników firmware.
+
+Zmiana struktury `VGK_BOOT_INFO` wymaga podniesienia wersji protokołu, walidacji rozmiaru i pól zarezerwowanych, testów zgodności UEFI/BIOS oraz aktualizacji dokumentu nadrzędnego. Nie wolno po cichu zmieniać znaczenia obecnego pola `reserved` bez jawnego kontraktu wersji.
+
+### 32.7. Wymagania dla buildera i niezależnej kontroli
+
+Builder musi mieć możliwość wyrażenia trzech odrębnych stanów:
+- zakres wymagany jako Present z określonymi prawami;
+- zakres wymagany jako nieobecny (Present=0);
+- zakres nieznany lub poza zakresem kontroli (NIEZWERYFIKOWANY).
+
+Dla zakresu nieobecnego builder powinien wykrywać wcześniejsze mapowanie, kolizję z segmentem, mapowanie tożsamościowe i pokrycie większym liściem. Jeśli konfliktu nie można usunąć w bezpieczny sposób, builder ma odrzucić nieaktywne tablice.
+
+Niezależny czytnik musi odczytać gotowe tablice, a nie tylko powtórzyć listę wejściową buildera. Dla każdej strony ochronnej musi potwierdzić brak Present na wszystkich poziomach liścia, brak większego mapowania obejmującego zakres i brak alternatywnego aliasu naruszającego kontrakt. Sam brak wpisu w manifeście albo brak alokacji UEFI nie wystarcza.
+
+### 32.8. Testy wymagane przed uznaniem kontraktu
+
+**Testy ELF/linkera**
+- PT_LOAD obejmuje guard page po zaokrągleniu do 4 KiB — odrzucenie;
+- dwa PT_LOAD dzielą stronę — odrzucenie;
+- guard page jest poza segmentami i ma jednoznaczny rekord manifestu — akceptacja planu;
+- brak rekordu, niezgodny adres, długość, prawa lub wersja manifestu — odrzucenie;
+- p_memsz kończy się przed granicą strony, a zaokrąglony przydział obejmuje stronę ochronną — odrzucenie;
+- symbol guard page istnieje, lecz nie odpowiada faktycznej luce w ELF — odrzucenie.
+
+**Testy ładowacza/protokołu**
+- dokładny przydział stron nie obejmuje ochronnych stron;
+- przydział zwrócony pod innym adresem jest zwalniany i kończy się błędem;
+- częściowa awaria alokacji zwalnia wszystkie wcześniejsze zakresy;
+- manifest i `VGK_BOOT_INFO` są wzajemnie zgodne;
+- nieznana wersja lub niezerowane pole zarezerwowane jest odrzucane.
+
+**Testy buildera/czytnika**
+- mapowanie segmentu obok guard page pozostawia ją nieobecną;
+- późniejsze mapowanie innego obiektu na guard page powoduje konflikt;
+- większy liść obejmujący guard page jest odrzucany;
+- czytnik wykrywa Present na guard page w dowolnym wymaganym korzeniu;
+- brak dostępu do rzeczywistego OLD daje NIEZWERYFIKOWANY;
+- błąd resolvera nie jest interpretowany jako brak Present;
+- po niepowodzeniu buildera nieaktywne tablice są odrzucane jako całość.
+
+### 32.9. Ograniczenia i decyzje pozostawione na przyszłość
+
+- Nie wybrano jeszcze modelu A ani B.
+- Nie zmieniono wersji `VGK_BOOT_INFO`.
+- Nie dodano manifestu guard pages do ELF ani protokołu.
+- Nie dodano funkcji mapowania zakresów nieobecnych ani niezależnego audytora gotowego ELF.
+- Nie dodano funkcji usuwania mapowania w builderze; obecny publiczny interfejs jej nie deklaruje.
+- Nie wykazano guard pages dla stosu startowego ani IST1–IST4.
+- Nie wykonano pomiaru gotowego obrazu ELF w tej sesji; ustalenia pochodzą z treści skryptu linkera i źródeł walidatora/ładowacza/buildera.
+- Nie uruchomiono istniejących testów ELF ani testów tablic stron.
+
+### 32.10. Kryteria akceptacji
+
+Kontrakt obrazu może zostać uznany za gotowy do implementacji dopiero wtedy, gdy:
+1. wybrany model zakresów ochronnych jest zatwierdzony i wersjonowany;
+2. gotowy ELF ma niezależnie zweryfikowane granice PT_LOAD i luki;
+3. loader nie przydziela stron należących do zakresów ochronnych;
+4. `VGK_BOOT_INFO` przekazuje kompletne i trwałe metadane;
+5. builder mapuje zakresy wymagane i zachowuje zakresy nieobecne;
+6. niezależny czytnik sprawdza faktyczne tablice i większe mapowania;
+7. testy negatywne dowodzą, że przypadkowe mapowanie guard page blokuje gotowość;
+8. UEFI i przyszły BIOS stosują ten sam jawny kontrakt;
+9. raport rozróżnia PASS, FAIL i NIEZWERYFIKOWANY.
+
+### 32.11. Kontrola zgodności dokumentacyjnej
+
+Rozdział opisuje zależności między ELF, linkerem, ładowaczem, protokołem startowym i builderem. Nie zmienia kodu, linkera, formatu ELF, ABI, `VGK_BOOT_INFO`, tablic stron ani zachowania CPU.
+
+**Powiązanie merytoryczne:** bezpieczeństwo pamięci, ochrona stosów, integralność obrazu startowego, walidacja zakresów i bezpieczne przekazanie sterowania. Nie przypisuje się niepotwierdzonych numerów punktów oryginalnego dokumentu nadrzędnego.
+
+**Bez zmian:** zasada W^X, brak aktywacji CR3, obecne prawa segmentów, wersja protokołu startowego i wymaganie jawnego zatwierdzania zmian. Rozdział nie zatwierdza jeszcze implementacji guard pages.
+
+**Wynik audytu:** obecny przepływ ELF poprawnie ogranicza i przydziela segmenty stronami oraz przekazuje jądru zakresy segmentów, ale nie przenosi semantyki nieobecnych stron ochronnych. Ochrona stosów wymaga osobnego, wersjonowanego kontraktu obrazu i zmian w linkerze, loaderze, protokole, builderze oraz niezależnym czytniku.
+
+**Status prac:** tylko dokumentacja. Nie zmieniono kodu, linkera, ELF, ABI ani testów. Nie uruchamiano kompilacji, testów, CI, QEMU ani prób na fizycznym sprzęcie. CR3 pozostaje nieaktywowany.
