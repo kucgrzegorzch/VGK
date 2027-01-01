@@ -213,3 +213,31 @@ Kontrola wymaga dla każdego symbolu typu BSS rozmiaru 16 KiB, wyrównania 4096 
 Statyczna analiza źródeł potwierdza, że linker włącza `.bss.ist` do RW `PT_LOAD`, a istniejący skrypt kontrolny zawiera jawne asercje dla położenia, rozmiaru i wyrównania czterech stosów IST oraz obiektów IDT/IDTR. W związku z tym wcześniejsze zastrzeżenie o niepotwierdzonym objęciu stosów IST segmentami ładowalnymi zostaje zawężone: **układ jest potwierdzony na poziomie konfiguracji linkera i kodu testu, ale nie wykonano w tej sesji kompilacji ani testu ELF, więc nie przedstawiamy wyniku wykonania jako zaliczonego.**
 
 Nadal trzeba osobno potwierdzić, że wszystkie te zakresy zostaną poprawnie odwzorowane przez nową tablicę stron. W aktualnej ścieżce budowniczy mapuje każdy segment jądra na podstawie `VGK_BOOT_INFO.kernel_segments[]` i jego flag ELF; jest to spójne z objęciem BSS segmentem RW+NX, ale nie jest dowodem aktywnej ochrony, ponieważ nowe CR3 pozostaje niezaładowane.
+
+
+## 11. Stan rejestrów kontrolnych — zakres istniejącej diagnostyki i luka testowa WP
+
+### 11.1. Co odczytuje diagnostyka
+
+`src/paging_state.c` odczytuje CR0, CR3, CR4 i EFER, a następnie dekoduje między innymi:
+- CR0.WP;
+- CR4.PAE, PGE, LA57, PCIDE, SMEP i SMAP;
+- EFER.LME, LMA i NXE;
+- fizyczną szerokość adresową CPU;
+- bieżący PCID i fizyczny adres korzenia CR3.
+
+Dekoder odrzuca niespójny stan długiego trybu, nieobsługiwane aktywne funkcje, nieprawidłowe bity CR3 i adres korzenia wykraczający poza zgłoszoną szerokość fizyczną. Odczyt nie zmienia rejestrów.
+
+### 11.2. Warunek budowania a warunek aktywacji
+
+`vgk_paging_state_allows_four_level_builder()` sprawdza aktywne stronicowanie, tryb czteropoziomowy oraz obsługę i włączenie NX. Nie wymaga CR0.WP=1. Jest to warunek dopuszczenia przygotowania nieaktywnych struktur, a nie zatwierdzenie skutecznej ochrony stron R/O.
+
+Test `tests/test_paging_state.c` sprawdza poprawne odczytanie flagi WP=1. W pokazanym zestawie nie ma jednak testu, który jednoznacznie wymaga odrębnej bramki aktywacji, aby odrzucała WP=0. Drugi przypadek z WP=0 jednocześnie ma NXE=0, więc odmowa budowania wynika z braku NXE i nie izoluje zachowania WP.
+
+### 11.3. Wniosek i zalecenie
+
+Nie należy zmieniać warunku budowania tylko po to, aby zastąpił przyszłą bramkę aktywacji. Przed aktywacją CR3 należy dodać osobny, testowalny warunek wymagający WP=1 (lub jawnie zatwierdzoną sekwencję bezpiecznego ustawienia WP przed uznaniem ochrony za aktywną). Testy powinny rozdzielić przypadki WP=0 i WP=1 przy identycznym, poprawnym stanie NXE oraz pozostałych rejestrów.
+
+### 11.4. PCID, PGE i LA57
+
+Istniejący dekoder rozpoznaje PCID, bieżący PCID, global pages i LA57 oraz sprawdza część warunków zgodności CR3. Nie jest jednak implementacją polityki przełączenia CR3 ani unieważniania TLB. Nie wykonuje INVPCID, nie zmienia PGE/PCIDE/LA57 i nie testuje skutków przejścia między dwoma korzeniami. Obowiązuje zatem pełny kontrakt aktywacji z `docs/architecture/paging-activation-contract.md`; samo poprawne zdekodowanie stanu nie oznacza, że przełączenie jest bezpieczne.
