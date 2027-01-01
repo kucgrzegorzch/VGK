@@ -2536,3 +2536,124 @@ Rozdział opisuje stan obecny i warunki przyszłego odzyskiwania pamięci. Nie z
 VGK ma podstawy do bezpiecznego odczytu ACPI: waliduje RSDP, katalog RSDT/XSDT, sumy kontrolne, zakresy fizyczne i rekordy MADT; używa callbacku odczytu zamiast bezpośredniego rzutowania dowolnych adresów fizycznych. Istnieją też testy negatywne dla wielu błędów struktury i mapy.
 
 Obecny alokator nie odzyskuje pamięci ACPI Reclaim, co jest bezpieczniejsze niż przedwczesne zwolnienie. Brakuje jednak formalnego inwentarza całego grafu tabel, mechanizmu kopii i dowodu braku starych referencji. Nie zmieniono kodu, protokołu, ABI ani testów.
+
+
+## 36. Zakres obsługi ACPI poza MADT — FADT, DSDT, SSDT i zależności tabel
+
+### 36.1. Zakres kontroli
+
+Ponownie przejrzano:
+- `include/vgk_acpi.h`;
+- `src/acpi.c`, w szczególności `vgk_acpi_find_madt`, odczyt nagłówków SDT i kontrolę sum;
+- `tests/test_acpi.c`;
+- `tests/test_acpi_madt.c`;
+- wcześniejsze ustalenia rozdziałów 35 i 34 dotyczące czasu życia tabel oraz rezerwowania stron.
+
+Celem jest ustalenie, czy aktualny parser ACPI rozpoznaje i waliduje tabele poza MADT. To audyt statyczny; testów nie uruchamiano.
+
+### 36.2. Co robi obecny katalog RSDT/XSDT
+
+Publiczny interfejs `vgk_acpi_find_madt` ma jedno zadanie: przejść od RSDP do RSDT albo XSDT i zwrócić dokładnie jedną referencję MADT.
+
+Obecna ścieżka:
+1. waliduje RSDP i jego pełny zakres;
+2. wybiera XSDT, jeśli RSDP w wersji 2+ zawiera niezerowy adres XSDT; w przeciwnym razie używa RSDT;
+3. sprawdza sygnaturę, długość, rozmiar wpisów, limit 256 wpisów i sumę kontrolną tabeli głównej;
+4. odczytuje każdy adres podrzędnej tabeli;
+5. sprawdza zakres i nagłówek każdej wskazanej tabeli;
+6. dla sygnatury `APIC` dodatkowo sprawdza minimalną długość MADT i jej sumę kontrolną;
+7. odrzuca więcej niż jedną tabelę MADT i publikuje referencję dopiero po zakończeniu przeglądu katalogu.
+
+Ważne rozróżnienie: dla tabel innych niż MADT kod sprawdza nagłówek i zadeklarowaną długość oraz czy cały zakres jest czytelny według mapy. Nie oblicza jednak ich pełnej sumy kontrolnej ani nie parsuje ich zawartości. Odczyt nagłówka nie jest pełną walidacją tabeli.
+
+### 36.3. FADT — brak osobnego kontraktu
+
+W przejrzanym publicznym nagłówku nie ma typu danych FADT ani funkcji, która:
+- wyszukuje dokładnie jedną tabelę `FACP`;
+- waliduje pełną strukturę FADT odpowiednio do jej rewizji i długości;
+- sprawdza sumę kontrolną całej tabeli;
+- weryfikuje pola zarezerwowane i wzajemną zgodność starszych oraz rozszerzonych adresów;
+- wybiera i waliduje wskaźnik do DSDT;
+- opisuje, które pola FADT są faktycznie potrzebne VGK.
+
+Obecny katalog może odczytać nagłówek wpisu FADT podczas poszukiwania MADT, ale nie publikuje zweryfikowanej referencji FADT. Nie wolno traktować tego jako obsługi FADT.
+
+Przyszły parser musi respektować rewizję i długość tabeli: nie odczytywać pól, których nie obejmuje zadeklarowana struktura, oraz nie zakładać, że wszystkie pola obecne w nowszej wersji istnieją w starszej. Adresy fizyczne DSDT i innych obiektów muszą przejść te same kontrole zakresu, typu pamięci, szerokości fizycznej i callbacku odczytu.
+
+### 36.4. DSDT i SSDT — brak parsowania AML
+
+W przejrzanym kodzie nie znaleziono:
+- funkcji wyszukującej i walidującej DSDT wskazaną przez FADT;
+- enumeracji SSDT z katalogu RSDT/XSDT jako osobnej, zweryfikowanej kolekcji;
+- parsera AML;
+- kontroli limitów stosu, głębokości, liczby obiektów i rozmiaru danych AML;
+- modelu rozstrzygania nazw, zakresów i nadpisań pomiędzy DSDT a SSDT;
+- mechanizmu kopiowania AML do pamięci należącej do jądra.
+
+Nie ma więc podstaw, aby twierdzić, że VGK interpretuje konfigurację platformy opisaną przez AML. Obecna obsługa MADT dostarcza ograniczone dane topologii przerwań; nie jest ogólną implementacją ACPI ani AML.
+
+Jeżeli VGK w przyszłości będzie potrzebował danych z DSDT/SSDT, należy najpierw ustalić minimalny wymagany podzbiór AML. Pełny interpreter AML to osobny, rozbudowany komponent i nie powinien zostać przypadkowo włączony do ścieżki startowej.
+
+### 36.5. Zasady bezpiecznego rozszerzenia katalogu
+
+Przyszły interfejs katalogu ACPI powinien:
+1. zwracać ograniczoną, wskaźnikowo niezależną listę referencji tabel, a nie surowe wskaźniki firmware;
+2. zachować oryginalną sygnaturę, adres, długość, rewizję, źródło (RSDT/XSDT) i wynik walidacji;
+3. sprawdzać pełne pokrycie zakresu przez dozwolone typy pamięci przed każdym odczytem;
+4. odrzucać nieprawidłowe długości, przepełnienia, luki, nakładanie wpisów mapy i adresy poza fizyczną szerokością CPU;
+5. ograniczać liczbę wszystkich wpisów, całkowitą liczbę bajtów i liczbę tabel każdego rodzaju;
+6. wykrywać powtarzające się adresy, duplikaty sygnatur wymagających unikalności oraz cykle w zależnościach tabel;
+7. sprawdzać sumę kontrolną każdej tabeli, zanim jej zawartość zostanie użyta;
+8. odróżniać błąd odczytu, błąd struktury, brak wymaganej tabeli i nieobsługiwaną rewizję;
+9. nie publikować częściowego wyniku po błędzie tabeli wymaganej do danego zadania;
+10. nie interpretować AML w parserze nagłówków SDT ani w procedurze wczesnego startu, dopóki nie istnieje osobny, ograniczony kontrakt interpretera.
+
+Nie wszystkie tabele muszą być wymagane do uruchomienia VGK. Wymagane są tylko te, od których zależy konkretna funkcja, którą system zamierza aktywować. Brak opcjonalnej tabeli nie powinien być mylony z poprawnością jej zawartości.
+
+### 36.6. Czas życia danych i granica ACPI Reclaim
+
+Walidacja FADT, DSDT lub SSDT nie daje automatycznie prawa do zwolnienia ich pamięci. Przed odzyskaniem odpowiednich stron trzeba:
+- zakończyć odczyt i walidację wszystkich tabel potrzebnych do funkcji VGK;
+- skopiować potrzebne pola do struktur należących do jądra;
+- jeżeli potrzebne jest AML, skopiować cały zatwierdzony zakres AML albo zachować formalnie zarządzany, trwały obszar;
+- usunąć wszystkie referencje do fizycznych adresów oryginalnych tabel;
+- zachować ACPI NVS i inne typy pamięci nieprzeznaczone do odzyskiwania;
+- zwalniać wyłącznie całe strony, których żaden inny obiekt ani tabela nie współdzieli.
+
+Do czasu wdrożenia takiego procesu ACPI Reclaim pozostaje poza zwykłym alokatorem. Nie wolno zwalniać go na podstawie samego faktu, że parser odczytał nagłówek albo sumę kontrolną.
+
+### 36.7. Wymagane testy
+
+Przyszłe testy katalogu i FADT powinny obejmować:
+- brak FADT, jedną FADT i duplikat FADT;
+- błędną sygnaturę, długość minimalną, długość krótszą od pola używanego przez parser i długość przekraczającą limit;
+- niezgodność sumy kontrolnej i błąd callbacku w środku odczytu;
+- wskaźnik DSDT zerowy, niekanoniczny, poza szerokością fizyczną, wskazujący lukę albo pamięć niedozwolonego typu;
+- starszą i nowszą rewizję FADT, w tym brak pól dostępnych dopiero w późniejszej rewizji;
+- sprzeczne starsze i rozszerzone pola adresowe;
+- wielokrotne wpisy DSDT/SSDT, powtarzające się adresy i przekroczenie limitów;
+- tabelę przecinającą kilka sąsiadujących deskryptorów oraz tabelę przecinającą lukę;
+- sumę kontrolną i długość każdej tabeli SSDT/DSDT;
+- AML pusty, ucięty, z niepoprawną długością pakietu, nadmierną głębokością i przekroczeniem limitu zasobów;
+- błąd w jednej tabeli przy sprawdzeniu, że parser nie publikuje częściowego grafu jako kompletnego;
+- testy czasu życia, które wykazują brak odwołań do oryginalnych zakresów przed zwolnieniem ACPI Reclaim.
+
+Wszystkie nowe testy muszą pozostać odróżnione od testów już obecnych. Ten rozdział nie twierdzi, że którykolwiek z wymienionych brakujących testów już istnieje.
+
+### 36.8. Kontrola zgodności dokumentacyjnej
+
+**Dokumenty odniesienia:** `docs/GLÓWNE_ZAŁOŻENIA_SYSTEMOWE.md` oraz `docs/governance/REJESTR_DOKUMENTOW_NADRZEDNYCH.md`.
+
+Rozdział opisuje aktualny zakres parsera i wymagania przyszłego rozszerzenia. Nie zmienia protokołu startowego, ABI, mapy pamięci, polityki alokatora ani zasad nadrzędnych.
+
+**Punkty merytorycznie powiązane:** bezpieczny odczyt danych firmware, ochrona pamięci, kontrola adresów fizycznych, integralność konfiguracji sprzętu i zarządzanie cyklem życia zasobów.
+
+**Numery punktów:** nie przypisuje się numerów z aneksu rekonstrukcyjnego 1–59 jako potwierdzonych numerów oryginalnych. Potwierdzone punkty 60, 61 i 65 nie są zmieniane przez ten rozdział.
+
+**Wynik:** w zakresie dokumentacyjnego opisu nie wykryto konfliktu z zasadą zachowawczego odczytu i zarządzania pamięcią. Obsługa FADT/DSDT/SSDT oraz AML pozostaje niepotwierdzona i nie jest deklarowana jako zaimplementowana.
+
+### 36.9. Wniosek
+
+Aktualny parser ACPI jest celowo ograniczony do wykrywania i parsowania MADT. Katalog RSDT/XSDT kontroluje nagłówki wskazanych tabel, ale poza MADT nie wykonuje pełnej walidacji ich sum kontrolnych ani nie publikuje zweryfikowanych referencji. FADT, DSDT, SSDT i AML nie mają w przejrzanym interfejsie osobnego kontraktu obsługi.
+
+Najbezpieczniejszym kolejnym krokiem jest zaprojektowanie ograniczonego katalogu tabel i walidatora FADT, a dopiero później decyzja, czy VGK potrzebuje jakiegokolwiek podzbioru AML. Pamięć ACPI Reclaim pozostaje zarezerwowana. Nie zmieniono kodu, protokołu, ABI ani testów.
