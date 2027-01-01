@@ -358,3 +358,70 @@ Wniosek: istnieje spójny statyczny łańcuch danych: zweryfikowany ELF → pono
 ## 18. Kontrola zgodności dokumentacyjnej — uzupełnienie
 
 Rozdziały 15–17 dokumentują istniejącą walidację ELF i przepływ metadanych. Nie wprowadzają zmian w kodzie ani nie rozszerzają zakresu autoryzacji. Rozróżniają dowód wynikający z przeglądu źródeł od dowodu wykonawczego. Nie zastępują obowiązkowej kontroli zgodności każdej przyszłej zmiany z pełnym dokumentem „Główne założenia systemowe VGK”.
+
+
+## 19. Pamięć ładowacza UEFI i czas życia danych po ExitBootServices
+
+### 19.1. Bufory i obiekty używane przez ładowacz
+
+W `boot/uefi/bootx64.c` zidentyfikowano statyczne obiekty o trwałym czasie życia obrazu ładowacza:
+- `firmware_memory_map[512 KiB]` — bufor surowych deskryptorów UEFI;
+- `vgk_memory_map[16384]` — znormalizowana mapa VGK;
+- `boot_info` — struktura przekazywana jądru;
+- przy włączonym kluczu zaufania także bufory manifestu i podpisu.
+
+Są to obiekty statyczne, a nie zmienne lokalne na stosie. Ich pamięć należy do obrazu ładowacza UEFI. Nie są zwalniane przed `ExitBootServices`. Bufor surowej mapy, manifest i podpis służą wyłącznie w ładowaczu; jądro otrzymuje adres znormalizowanej mapy oraz `VGK_BOOT_INFO`, a nie wskaźnik do surowego bufora.
+
+`load_plan`, `loaded_image`, `allocator`, `memory_map_size`, `map_key` i pozostałe zmienne lokalne funkcji `start_verified_kernel()` znajdują się na stosie ładowacza. Po pomyślnym `ExitBootServices` nie są przekazywane jako dane potrzebne jądru. W szczególności nie są używane po skoku do jądra.
+
+### 19.2. Dane przekazywane jądru
+
+Ładowacz zapisuje w `VGK_BOOT_INFO`:
+- adres `vgk_memory_map` jako wartość 64-bitową;
+- rozmiar i rozmiar wpisu znormalizowanej mapy;
+- fizyczne adresy segmentów jądra i puli tablic stron;
+- adres RSDP pobrany z tabel konfiguracyjnych firmware;
+- wartości liczbowe i znormalizowane rekordy PCI, bez uchwytów UEFI i wskaźników protokołów.
+
+Nagłówek `include/vgk_boot_info.h` definiuje wspólny protokół liczbowy. Nie przechowuje wskaźników do usług UEFI, uchwytów protokołów ani obiektów `Loaded Image`. Jest to prawidłowy kierunek oddzielenia protokołu VGK od struktur firmware.
+
+Wyjątkiem wymagającym osobnego traktowania jest `acpi_rsdp_address`: jest to adres fizyczny obiektu firmware, którego zawartość ma pozostać dostępna po wyjściu z usług rozruchowych. Jądro później waliduje RSDP względem znormalizowanej mapy i przygotowuje jego mapowanie.
+
+### 19.3. Zachowanie po ExitBootServices
+
+Kod zamyka wolumin przed pobraniem końcowej mapy pamięci. Następnie pobiera mapę, normalizuje ją, sprawdza `VGK_BOOT_INFO`, oblicza wymagany rozmiar puli, a dopiero potem wywołuje `ExitBootServices`. Jeśli wywołanie zwróci `EFI_INVALID_PARAMETER`, ładowacz ponawia pobranie mapy i próbę. Po pierwszej nieudanej próbie nie wykonuje już zwalniania stron ani innych operacji usług firmware; po błędzie innym niż `EFI_INVALID_PARAMETER` zatrzymuje procesor.
+
+Po sukcesie wykonywany jest wyłącznie most asemblerowy `vgk_uefi_enter_kernel`: przenosi adres wejścia z RCX do RAX, wskaźnik `VGK_BOOT_INFO` z RDX do RDI i skacze do jądra. Nie wywołuje usług UEFI. `boot/entry_native.S` natychmiast ustawia własny stos jądra `vgk_boot_stack_top` przed wywołaniem funkcji C. Stos UEFI nie jest więc używany jako stos jądra po wejściu do natywnego punktu startowego.
+
+### 19.4. Istotna granica mapowania
+
+W `build_inactive_page_tables()` jądro mapuje:
+- cały obiekt `VGK_BOOT_INFO` przez `sizeof(*boot_info)`;
+- cały znormalizowany bufor mapy przez `memory_map_size`;
+- całą pulę tablic stron przez `page_table_pool_pages * VGK_BOOT_PAGE_SIZE`.
+
+Obiekt protokołu i mapa pamięci otrzymują mapowanie tylko do odczytu i NX. Pula tablic stron otrzymuje RW+NX. Funkcja mapująca zakres zaokrągla zakres do stron, zatem nie ogranicza mapowania do jednej strony, jeśli obiekt przekracza jej granicę.
+
+### 19.5. Ograniczenia walidacji protokołu
+
+`vgk_boot_info_is_valid()` sprawdza niezerowy adres i rozmiar mapy, zgodność rozmiaru wpisu, podzielność rozmiaru, wyrównanie adresu do 8 bajtów oraz przepełnienie dodawania adresu i rozmiaru. Sprawdza też kolizje mapy i puli tablic stron oraz kolizje puli z obiektem `VGK_BOOT_INFO`.
+
+Nie sprawdza jednak samodzielnie, czy cały zakres mapy pamięci mieści się poniżej fizycznego limitu adresowania CPU ani czy zakres jest objęty konkretnym deskryptorem mapy firmware. Walidator normalizacji `vgk_uefi_normalize_memory_map()` sprawdza granice fizyczne każdego deskryptora i nakładanie deskryptorów, ale nie jest to bezpośrednia walidacja adresu bufora wyjściowego mapy jako obiektu pamięci. Z kolei budowniczy tablic sprawdza zakresy podczas mapowania, lecz jest to etap późniejszy niż wstępna walidacja protokołu.
+
+Wniosek nie oznacza wykazanego błędu działania: adresy statycznych obiektów ładowacza są nadawane przez środowisko UEFI, a ich rzeczywiste rozmieszczenie zależy od konkretnego obrazu i firmware. Jest to jednak luka w kompletności samodzielnej walidacji kontraktu: walidator protokołu nie dowodzi wprost fizycznej poprawności całego zakresu `memory_map_address..memory_map_address+memory_map_size`.
+
+### 19.6. Granica aktywacji nowej mapy
+
+Most UEFI i kod punktu wejścia jądra wykonują się przed ewentualnym przyszłym przełączeniem CR3. Obecnie nowa mapa jest nieaktywna, więc nie powstaje tu bieżąca awaria z powodu braku mapowania kodu ładowacza. Jednak przed wdrożeniem przełączenia CR3 trzeba zagwarantować, że instrukcje wykonywane od chwili zapisu CR3 do momentu przejścia na kod i stos objęte nową mapą mają ciągłe mapowanie. Należy osobno przeanalizować adres mostu `vgk_uefi_enter_kernel`, punkt wejścia jądra, bieżący stos oraz kolejność przejścia. Sam fakt, że stos jądra jest ustawiany natychmiast po wejściu, nie dowodzi jeszcze bezpieczeństwa przyszłego przełączenia CR3 w dowolnym miejscu ścieżki.
+
+### 19.7. Wnioski i dalsze działania
+
+1. Dane wymagane przez jądro są przekazywane jako adresy i wartości protokołu VGK; nie stwierdzono przekazywania uchwytów UEFI ani wskaźników usług firmware w `VGK_BOOT_INFO`.
+2. Bufory statyczne `VGK_BOOT_INFO` i znormalizowanej mapy są zachowywane przez ładowacz do przekazania sterowania, a jądro mapuje pełne zakresy obu obiektów.
+3. Lokalne dane planu ELF i obiekty pomocnicze pozostają na stosie ładowacza i nie są wymagane przez jądro po skoku.
+4. Most UEFI nie korzysta z usług firmware po `ExitBootServices`; natywny punkt wejścia jądra przełącza stos na własny.
+5. Protokół waliduje przepełnienia zakresu mapy, lecz nie dowodzi samodzielnie, że zakres bufora mapy mieści się w fizycznej przestrzeni adresowej CPU ani w odpowiednim obszarze mapy firmware.
+6. Przed aktywacją CR3 trzeba potwierdzić ciągłość mapowania kodu mostu i punktu wejścia w krytycznym oknie przejścia.
+7. Nie wykonywano kompilacji, testów, CI ani prób QEMU/sprzętowych. Nie zmieniano kodu.
+
+**Zalecany następny etap:** prześledzić fizyczne rozmieszczenie statycznych obiektów ładowacza, mostu UEFI i stosów w wynikowym obrazie PE/COFF oraz porównać je z deskryptorami końcowej mapy UEFI. Następnie sprawdzić, czy kontrakt startowy jawnie wymaga tych zakresów do czasu przejścia na stos jądra.
