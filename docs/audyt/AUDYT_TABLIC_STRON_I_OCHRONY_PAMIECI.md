@@ -472,3 +472,75 @@ Nie stwierdzono w analizowanym kodzie powrotu do stosu EFI po wejściu do natywn
 6. Nie ma potrzeby mapowania całego obrazu EFI przez przyszłe CR3, jeśli kod jądra po przejściu nie wraca do ładowacza. Wymagane jest natomiast zachowanie mapowania wszystkich obiektów jądra i protokołu, które są nadal używane.
 
 **Zalecany następny etap:** opracować listę konkretnych obiektów i zakresów, które muszą być dostępne w chwili ewentualnego przełączenia CR3, a następnie sprawdzić, czy obecne testy ELF i protokołu startowego weryfikują je kompletnie. Osobno można rozszerzyć test PE/COFF o kontrolę spójności sekcji, bez zmieniania ścieżki rozruchowej.
+
+
+## 21. Pokrycie testami obiektów startowych i warunków przyszłego CR3
+
+### 21.1. Test protokołu VGK_BOOT_INFO
+
+`tests/test_boot_info.c` tworzy poprawny przykładowy protokół i sprawdza liczne przypadki błędne. Wśród nich są:
+- niepoprawny znacznik i wersja protokołu;
+- pusta, niewyrównana, zbyt mała lub zbyt duża pula tablic stron;
+- przepełnienia zakresów puli, jądra, mapy pamięci i framebufferu;
+- kolizje puli z jądrem, mapą, strukturą startową i framebufferem;
+- niepoprawny punkt wejścia i segmenty ELF, w tym W+X, nakładanie stron i dane w nieużywanych wpisach;
+- błędne flagi i rekordy PCI;
+- niepoprawny opis framebufferu i ACPI.
+
+Jest to szeroki zestaw testów walidacji struktury. Nie należy jednak utożsamiać go z dowodem, że każdy przekazany adres jest dostępny i poprawny w rzeczywistej mapie fizycznej.
+
+### 21.2. Granice walidacji mapy pamięci
+
+Funkcja inline `vgk_boot_info_is_valid()` sprawdza, czy `memory_map_address` i `memory_map_size` są niezerowe, rozmiar jest wielokrotnością rozmiaru wpisu, adres jest wyrównany, a dodawanie końca zakresu nie przepełnia 64 bitów.
+
+Nie otrzymuje jednak szerokości fizycznego adresowania CPU ani zawartości mapy pamięci. Nie może zatem samodzielnie potwierdzić:
+1. że cały bufor mapy mieści się poniżej fizycznego limitu adresowania procesora;
+2. że cały bufor jest objęty właściwym deskryptorem końcowej mapy firmware;
+3. że zakres nie przecina obszaru, którego typ lub własność wyklucza używanie go jako bufora;
+4. że adres przekazany przez ładowacz odpowiada rzeczywistemu obiektowi w pamięci, a nie tylko arytmetycznie poprawnemu przedziałowi.
+
+Test `test_boot_info.c` sprawdza przepełnienie, ale nie zawiera przypadków testowych obejmujących powyższe własności. To ograniczenie zakresu testu i walidatora protokołu, nie dowód, że aktualny ładowacz przekazuje nieprawidłowy bufor.
+
+### 21.3. Testy kalkulatora mapowań
+
+`tests/test_paging_preflight.c` sprawdza kalkulację liczby stron potrzebnych do mapowania segmentów jądra, obiektu `VGK_BOOT_INFO`, mapy pamięci, puli tablic, opcjonalnego RSDP, framebufferu i dodatkowych okien MMIO. Sprawdza również błędne argumenty, niepoprawne zakresy i zachowanie wyniku po błędzie.
+
+`src/paging_ranges.c` buduje listę tych obiektów i sprawdza arytmetykę zaokrąglania zakresów do stron. Właściwe mapowanie jest później wykonywane przez `vgk_paging_map_range()`, które sprawdza fizyczną szerokość adresu i poprawność zakresu.
+
+Test preflight potwierdza zatem logikę obliczania zapotrzebowania i odrzucania niepoprawnych zakresów. Nie dowodzi jednak, że każdy obiekt istnieje w pamięci pod przekazanym adresem ani że nowy korzeń CR3 został aktywowany.
+
+### 21.4. Zakresy i prawa mapowań
+
+W `src/paging_ranges.c` jawnie dodawane są segmenty jądra, cały obiekt `VGK_BOOT_INFO`, cała znormalizowana mapa, cała pula tablic stron, opcjonalny RSDP i — po potwierdzeniu właściwego typu pamięci — framebuffer.
+
+W `src/kernel_native.c`:
+- segmenty ELF są mapowane zgodnie z prawami R/W/X wynikającymi z flag segmentu;
+- `VGK_BOOT_INFO` i mapa pamięci są mapowane jako tylko do odczytu i NX;
+- pula tablic stron jest mapowana jako RW+NX;
+- RSDP jest mapowany jako tylko do odczytu i NX;
+- framebuffer i zatwierdzone okna MMIO otrzymują prawa RW+NX oraz odpowiednią politykę pamięci urządzeń.
+
+Funkcja `map_identity_object()` uwzględnia przesunięcie obiektu względem początku strony, a następnie przekazuje cały zakres do mapowania stron. Nie ogranicza obiektu do pierwszej strony.
+
+### 21.5. Czego testy nie dowodzą
+
+Testy jednostkowe buildera sprawdzają tworzenie wpisów, uprawnienia, konflikty aliasów, błędne zakresy i wyczerpanie puli. Test skryptowy ELF sprawdza segmenty PT_LOAD, punkt wejścia, W^X, a także symbole IST i obiekty IDT/IDTR. Testy QEMU wybranych struktur wyjątków aktywują GDT/IDT/TSS w osobnych obrazach testowych.
+
+Nie znaleziono jednak testu, który w jednej kontrolowanej ścieżce:
+- sprawdza kompletność mapowania kodu wykonywanego bezpośrednio po zapisie CR3;
+- sprawdza pełny zakres aktualnie używanego stosu w obu korzeniach;
+- sprawdza mapowanie GDT, IDT, TSS i wszystkich stosów IST w obu korzeniach;
+- sprawdza wszystkie dane i obiekty odczytywane przez stub przejścia;
+- wykonuje rzeczywiste przełączenie CR3 i weryfikuje dalsze wykonanie.
+
+Dokument `docs/architecture/paging-activation-contract.md` wymienia te warunki jako wymagania przed aktywacją. Obecne testy przygotowania tablic nie zastępują testów samego przejścia.
+
+### 21.6. Wnioski
+
+1. Testy protokołu, zakresów, preflight i buildera obejmują istotną część walidacji arytmetycznej oraz uprawnień.
+2. Pełne zakresy protokołu, mapy i puli są uwzględniane w planie mapowań; ich prawa są odpowiednio ograniczone.
+3. Brakuje bezpośredniej walidacji, że bufor mapy przekazany przez ładowacz mieści się w fizycznej przestrzeni adresowej CPU i w odpowiednim deskryptorze końcowej mapy firmware.
+4. Brakuje testu integracyjnego, który potwierdza kompletność mapowania całego kontekstu przejścia i wykonuje rzeczywistą zmianę CR3.
+5. Obecne testy nie dają podstaw do uznania aktywacji CR3 za gotową. Zgodnie z kontraktem aktywacji przygotowane tablice muszą pozostać nieaktywne.
+
+**Zalecany następny etap:** przeprowadzić audyt dokładnego zestawu danych i instrukcji używanych przez przyszły stub przełączenia CR3. Należy określić, które adresy muszą być mapowane równocześnie przez stary i nowy korzeń oraz jak testy będą dowodziły tej ciągłości. Dopiero po takim projekcie można przygotować osobny zakres testów integracyjnych; nie należy jeszcze wdrażać aktywacji.
