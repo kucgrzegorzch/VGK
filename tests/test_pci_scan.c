@@ -174,6 +174,11 @@ int main(void)
     CHECK(result == VGK_PCI_SCAN_INVALID_ARGUMENT,
           "null output with nonzero capacity was accepted");
 
+    count = 99U;
+    result = vgk_pci_scan_bus_mech1(0, 0U, 5U, records, 8U, &count);
+    CHECK(result == VGK_PCI_SCAN_INVALID_ARGUMENT && count == 0U,
+          "invalid transport did not reset the output count");
+
     if (failures != 0U)
         return 1;
     puts("OK: bounded PCI bus scan, multifunction discovery and read-only inventory");
