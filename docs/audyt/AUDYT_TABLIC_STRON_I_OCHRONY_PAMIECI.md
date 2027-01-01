@@ -2145,3 +2145,142 @@ Rozdział opisuje zależności między ELF, linkerem, ładowaczem, protokołem s
 **Wynik audytu:** obecny przepływ ELF poprawnie ogranicza i przydziela segmenty stronami oraz przekazuje jądru zakresy segmentów, ale nie przenosi semantyki nieobecnych stron ochronnych. Ochrona stosów wymaga osobnego, wersjonowanego kontraktu obrazu i zmian w linkerze, loaderze, protokole, builderze oraz niezależnym czytniku.
 
 **Status prac:** tylko dokumentacja. Nie zmieniono kodu, linkera, ELF, ABI ani testów. Nie uruchamiano kompilacji, testów, CI, QEMU ani prób na fizycznym sprzęcie. CR3 pozostaje nieaktywowany.
+
+## 33. Zgodność obiektów startowych z mapą pamięci firmware UEFI
+
+### 33.1. Zakres kontroli
+
+Sprawdzono przepływ od alokacji pamięci w ładowaczu UEFI do przekazania mapy jądru:
+- `boot/uefi/bootx64.c`;
+- `boot/uefi/uefi_memory_map.c`;
+- `boot/uefi/uefi_elf_allocator.c`;
+- `boot/uefi/uefi_page_table_pool.c`;
+- `include/vgk_boot_info.h`;
+- `src/memory.c`;
+- ścieżkę budowania nieaktywnych tablic stron w `src/kernel_native.c`.
+
+Jest to analiza statyczna kodu na badanej gałęzi. Nie uruchamiano kompilacji, testów, CI, QEMU ani prób na sprzęcie.
+
+### 33.2. Co ładowacz robi prawidłowo
+
+1. Obraz jądra jest ładowany do pamięci przez `AllocatePages(AllocateAnyPages, EfiLoaderData, ...)`.
+2. Każdy segment ELF jest przydzielany pod dokładnym adresem przez `AllocatePages(AllocateAddress, EfiLoaderData, ...)`. Adapter sprawdza, czy firmware zwróciło dokładnie żądany adres.
+3. Początkowa pula tablic stron jest przydzielana jako `EfiLoaderData`. Jej ewentualne powiększenie odbywa się przed udaną próbą `ExitBootServices`.
+4. Ładowacz zamyka wolumin przed pobraniem końcowej mapy pamięci.
+5. Bezpośrednio przed próbą `ExitBootServices` pobiera mapę przez `GetMemoryMap`, zapamiętuje `MapKey`, normalizuje deskryptory, aktualizuje rozmiar mapy i waliduje protokół startowy.
+6. Jeśli preflight wymaga większej puli, alokacja i zwolnienie stron zmieniają mapę, więc kod wraca do początku pętli i pobiera mapę ponownie.
+7. Po błędzie `ExitBootServices` z kodem `EFI_INVALID_PARAMETER` ładowacz ponawia pobranie mapy. Po rozpoczęciu prób nie wykonuje już zwalniania stron, zamykania protokołów ani powrotu do usług firmware; przy błędzie niekontynuowalnym zatrzymuje procesor.
+8. Po sukcesie `ExitBootServices` przekazuje sterowanie do jądra. W badanej ścieżce nie widać późniejszego użycia usług Boot Services.
+
+Ten przebieg ogranicza ryzyko użycia nieaktualnego klucza mapy. Nie stanowi jednak samodzielnego dowodu, że każdy fizyczny zakres VGK jest poprawnie sklasyfikowany i zajęty.
+
+### 33.3. Normalizacja typów UEFI
+
+`uefi_memory_map.c` rozpoznaje:
+- Loader Code/Data i Boot Services Code/Data jako `VGK_MEMORY_BOOTLOADER`;
+- Runtime Services Code/Data jako `VGK_MEMORY_FIRMWARE`;
+- Conventional Memory jako `VGK_MEMORY_USABLE`;
+- Unusable Memory jako `VGK_MEMORY_BAD`;
+- ACPI Reclaim i ACPI NVS jako osobne kategorie;
+- Reserved, MMIO i MMIO Port Space jako obszary nieprzeznaczone do zwykłej alokacji.
+
+Nieobsługiwane typy, w tym PAL Code, Persistent Memory i Unaccepted Memory, trafiają zachowawczo do `VGK_MEMORY_RESERVED`. Normalizator sprawdza wersję i rozmiar deskryptora, wyrównanie, liczbę stron, przepełnienia, fizyczną szerokość adresową, pojemność bufora, sortuje wpisy i odrzuca nakładające się deskryptory.
+
+Jest to właściwa zasada ostrożności: nieznany typ nie może zostać uznany za pamięć wolną. Sama normalizacja nie określa jednak, czy konkretny obiekt VGK leży w deskryptorze dozwolonego typu.
+
+### 33.4. Kontrole istniejące po stronie jądra
+
+`vgk_memory_init()`:
+- wymaga poprawnego protokołu i niepustej mapy;
+- odrzuca wpisy o zerowej długości, błędnym wyrównaniu, przepełnieniu i nakładaniu;
+- dopuszcza do zwykłego alokatora wyłącznie wpisy `VGK_MEMORY_USABLE`;
+- wyłącza z alokacji obszary protokołu, mapy, puli tablic, segmentów jądra, framebufferu i ograniczony zakres wokół RSDP;
+- sprawdza, czy cała pula tablic stron znajduje się w zakresie oznaczonym `VGK_MEMORY_BOOTLOADER`.
+
+W efekcie obszary Reserved, MMIO, Runtime/Firmware, ACPI Reclaim, ACPI NVS, Bad oraz nieznane typy nie trafiają do zwykłego alokatora. ACPI Reclaim nie jest przedwcześnie traktowana jako pamięć wolna. Jej ewentualne późniejsze odzyskanie wymaga osobnego, jawnego etapu po zakończeniu używania danych ACPI.
+
+### 33.5. Luki: przydział obiektu a zgodność z deskryptorem
+
+W obecnym kontrakcie występuje ważna asymetria. Pula tablic stron ma kontrolę przynależności do obszaru Loader, lecz analogiczna, pełna kontrola mapy firmware nie jest widoczna dla wszystkich pozostałych obiektów.
+
+W szczególności:
+1. Segmenty ELF są przydzielane przez UEFI jako `EfiLoaderData`, ale walidator `VGK_BOOT_INFO` sprawdza ich arytmetykę, flagi i kolizje między segmentami, a nie potwierdza ich pełnego pokrycia deskryptorami właściwego typu w końcowej mapie.
+2. Walidator sprawdza adres i rozmiar bufora mapy oraz rozłączenie części zakresów, ale nie dowodzi, że cały obszar `VGK_BOOT_INFO` i cały bufor znormalizowanej mapy są pokryte przez deskryptory, które pozostają ważne po `ExitBootServices`.
+3. Pula tablic jest sprawdzana jako Loader Memory, ale analogiczny test nie jest wspólną, ogólną kontrolą wszystkich przydziałów i obiektów.
+4. Framebuffer jest walidowany pod kątem parametrów obrazu, a późniejszy builder wymaga bezpiecznej klasy pamięci podręcznej UC. Nie jest to to samo co pełny dowód zgodności jego fizycznego zakresu z deskryptorem firmware.
+5. RSDP przechodzi odrębną walidację względem mapy i zawartości, a alokator wyłącza ograniczony zakres stron wokół jego adresu. Należy zachować rozróżnienie między samym RSDP a innymi tabelami ACPI, do których prowadzą jego wskaźniki; ich cykl życia i zasięg wymagają osobnego inwentarza.
+6. `VGK_BOOT_INFO` nie zawiera obecnie jednolitego manifestu wszystkich zakresów fizycznych wraz z typem źródłowym, właścicielem, fazą życia i dowodem zgodności z deskryptorem.
+
+Wniosek nie brzmi, że wykazano nielegalną alokację. Brzmi: dla wymienionych obiektów pełny dowód zgodności nie jest obecnie zapewniony przez sprawdzony kontrakt i nie powinien być oznaczany jako PASS bez dodatkowej kontroli.
+
+### 33.6. Wymagany przyszły kontrakt inwentarza pamięci
+
+Przed uznaniem mapy pamięci za podstawę bezpiecznej alokacji należy wprowadzić projekt wspólnego inwentarza zakresów. Każdy rekord powinien zawierać co najmniej:
+- fizyczny początek i długość w postaci bezpiecznego przedziału półotwartego;
+- nazwę obiektu i jego właściciela;
+- typ deskryptora firmware, z którego pochodzi przydział;
+- fazę życia: przed `ExitBootServices`, po nim, podczas działania jądra albo po zwolnieniu;
+- źródło przydziału: UEFI `AllocatePages`, obszar firmware, urządzenie lub jawny zakres protokołu;
+- informację, czy obszar może być zwykłą pamięcią RAM, pamięcią tylko do odczytu, pamięcią urządzenia czy obszarem nieużywalnym;
+- wskazanie deskryptora lub deskryptorów, które w całości pokrywają zakres;
+- status kontroli kolizji z innymi rekordami.
+
+Inwentarz powinien obejmować co najmniej: segmenty ELF i ich zaokrąglone zakresy stron, pulę tablic, strukturę `VGK_BOOT_INFO`, bufor mapy firmware i mapę znormalizowaną, stos startowy i stosy IST, RSDP oraz używane tabele ACPI, framebuffer, okna MMIO oraz wszystkie dodatkowe bufory ładowacza, których zawartość lub adres jest potrzebny po przekazaniu sterowania.
+
+Nie należy utożsamiać trzech odrębnych kwestii:
+- fizyczny zakres jest legalnie przydzielony;
+- zakres jest zarezerwowany przed ponowną alokacją;
+- zakres jest mapowany pod określonym adresem wirtualnym i z określonymi prawami.
+
+Każda z nich wymaga osobnego dowodu. Samo mapowanie tożsamościowe nie legalizuje użycia fizycznego obszaru Reserved lub MMIO jako RAM.
+
+### 33.7. Wymagania dla typów i cyklu życia
+
+1. Zwykła alokacja jądra może korzystać wyłącznie z jawnie dozwolonych zakresów pamięci RAM. Nie wolno alokować z Reserved, MMIO, Runtime Services, ACPI NVS, Unusable, Unaccepted ani nieznanych typów.
+2. Loader Code/Data i Boot Services Code/Data mogą być używane jako przydziały ładowacza w trakcie startu, ale po `ExitBootServices` nie wolno wywoływać usług Boot Services. Zakresy nadal zajęte przez jądro lub protokół muszą pozostać zarezerwowane.
+3. Runtime Services nie mogą być uznane za wolne. Jeżeli VGK zamierza korzystać z usług runtime, ich pamięć, mapowanie i przejście do `SetVirtualAddressMap` muszą mieć odrębny kontrakt. Jeżeli nie zamierza z nich korzystać, nadal nie oznacza to automatycznego prawa do nadpisania tych obszarów.
+4. ACPI Reclaim pozostaje zarezerwowane do chwili, gdy wszystkie wymagane tabele i dane zostaną poprawnie odnalezione, zweryfikowane i skopiowane do pamięci kontrolowanej przez VGK. ACPI NVS pozostaje zarezerwowane.
+5. MMIO i framebuffer wymagają osobnej klasyfikacji, kontroli rozmiaru, atrybutów pamięci podręcznej i braku kolizji z RAM. Nie wolno dodawać ich do puli zwykłych stron.
+6. Każdy nieznany typ, niekompletny zakres lub brak dowodu pokrycia musi prowadzić do odmowy użycia obszaru albo statusu NIEZWERYFIKOWANY, nigdy do domyślnego PASS.
+
+### 33.8. Końcowa mapa UEFI i ponawianie ExitBootServices
+
+Obecna pętla ponownie pobiera mapę po zmianie puli oraz po `EFI_INVALID_PARAMETER`. To ważna właściwość, którą należy zachować. Przyszłe zmiany nie mogą wprowadzać alokacji ani zwalniania stron pomiędzy pobraniem mapy, uzyskaniem `MapKey` i próbą `ExitBootServices`, chyba że kontrolowana ścieżka retry od początku pobierze nową mapę i ponownie zweryfikuje wszystkie zależności.
+
+Po sukcesie `ExitBootServices` nie wolno wywoływać Boot Services. Mapa przekazana jądru musi być kompletna, stabilna, nieuszkodzona i obejmować wszystkie przydziały, które nadal istnieją. Kontrola powinna wykazać zgodność `VGK_BOOT_INFO`, bufora mapy i zakresów obiektów z tą samą końcową wersją mapy, której klucz został zaakceptowany przez firmware.
+
+### 33.9. Projekt testów przyszłych
+
+Testy powinny obejmować:
+- pełne pokrycie zakresu obiektu jednym deskryptorem dozwolonego typu;
+- pokrycie przez kilka sąsiadujących deskryptorów tego samego dozwolonego typu;
+- lukę jednego bajtu lub jednej strony w pokryciu;
+- zakres wykraczający poza deskryptor;
+- segment ELF w Reserved, MMIO, Runtime, ACPI NVS, Unusable i nieznanym typie;
+- pulę tablic w Loader Data oraz celowo błędną pulę w innym typie;
+- strukturę protokołu i bufor mapy poza dozwolonym zakresem;
+- framebuffer i MMIO błędnie zaklasyfikowane jako zwykła RAM;
+- ACPI Reclaim przed i po zakończeniu kopiowania wymaganych tabel;
+- nakładanie się obiektów, także po zaokrągleniu do stron;
+- zmianę mapy między pobraniem a `ExitBootServices`, prawidłowy retry oraz wyczerpanie prób;
+- nieznany typ deskryptora, błędną wersję, niekompletny bufor i przepełnienie zakresu.
+
+Testy muszą rozróżniać PASS, FAIL i NIEZWERYFIKOWANY. Brak danych, nieznany typ lub niepełne pokrycie nie mogą zostać zaliczone jako poprawna alokacja.
+
+### 33.10. Kontrola zgodności dokumentacyjnej
+
+**Dokument odniesienia:** `docs/GLÓWNE_ZAŁOŻENIA_SYSTEMOWE.md` oraz `docs/governance/REJESTR_DOKUMENTOW_NADRZEDNYCH.md` w gałęzi dokumentacyjnej PR #103.
+
+Uzupełnienie opisuje istniejące mechanizmy, ujawnia granice dowodów i formułuje wymagania przyszłe. Nie zmienia wymagań nadrzędnych, nie zatwierdza nowego ABI, nie zmienia typu ani cyklu życia pamięci w kodzie i nie przyznaje prawa do używania obszarów zarezerwowanych.
+
+**Punkty merytorycznie powiązane:** roboczo dotyczą obszarów alokacji i ochrony pamięci, integralności startu, bezpieczeństwa firmware, urządzeń i kontroli przed uruchomieniem. Numery aneksu rekonstrukcyjnego 1–59 pozostają niepotwierdzone przez właściciela; nie przypisuje się im statusu oryginalnych, zatwierdzonych numerów.
+
+**Punkty niezmieniane:** pozostała treść Głównych założeń systemowych, w tym potwierdzone punkty 60, 61 i 65, nie jest zmieniana przez ten audyt. Nie wyciąga się wniosku o pełnej zgodności całego systemu z samego przeglądu dokumentacji.
+
+**Wynik:** brak konfliktu dokumentacyjnego wykrytego w zakresie tej zmiany. Zgodność wszystkich fizycznych przydziałów z mapą firmware pozostaje niepotwierdzona do czasu wdrożenia i wykonania wspólnej kontroli.
+
+### 33.11. Wniosek
+
+Ładowacz prawidłowo korzysta z mechanizmu alokacji UEFI, normalizuje typy pamięci zachowawczo i odświeża mapę przed ponawianą próbą `ExitBootServices`. Jądro dopuszcza do zwykłej alokacji wyłącznie obszary oznaczone jako używalne i sprawdza położenie puli tablic stron w pamięci ładowacza.
+
+Brakuje jednak wspólnej kontroli dowodzącej, że wszystkie fizyczne obiekty startowe VGK są w całości pokryte właściwymi deskryptorami końcowej mapy. To pozostaje zadaniem projektowym przed rozszerzeniem alokatora i przed uznaniem ochrony pamięci za gotową. Nie zmieniono kodu, protokołu, ABI ani testów.
