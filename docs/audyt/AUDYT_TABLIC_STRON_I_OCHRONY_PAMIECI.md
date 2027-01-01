@@ -241,3 +241,59 @@ Nie należy zmieniać warunku budowania tylko po to, aby zastąpił przyszłą b
 ### 11.4. PCID, PGE i LA57
 
 Istniejący dekoder rozpoznaje PCID, bieżący PCID, global pages i LA57 oraz sprawdza część warunków zgodności CR3. Nie jest jednak implementacją polityki przełączenia CR3 ani unieważniania TLB. Nie wykonuje INVPCID, nie zmienia PGE/PCIDE/LA57 i nie testuje skutków przejścia między dwoma korzeniami. Obowiązuje zatem pełny kontrakt aktywacji z `docs/architecture/paging-activation-contract.md`; samo poprawne zdekodowanie stanu nie oznacza, że przełączenie jest bezpieczne.
+
+
+## 12. Ciągłość mapowania po przyszłym przełączeniu CR3
+
+### 12.1. Segmenty jądra jako wspólna podstawa mapowania
+
+W `src/kernel_native.c` funkcja `build_inactive_page_tables()` przechodzi po wszystkich wpisach `VGK_BOOT_INFO.kernel_segments[]`. Dla każdego segmentu mapuje zakres `physical_base` o długości `memory_size` tożsamościowo, a prawa R/W/X wyprowadza z flag segmentu ELF. `vgk_paging_map_range()` zaokrągla zakres do stron, więc obejmuje także końcową stronę zawierającą końcówkę `p_memsz`.
+
+To ważne, ponieważ linker umieszcza kod, dane, BSS, stos startowy, GDT, TSS, IDT, IDTR i stosy IST w segmentach ładowalnych jądra. Jeśli metadane segmentów przekazane w `VGK_BOOT_INFO` wiernie opisują wszystkie segmenty `PT_LOAD`, mapowanie segmentów obejmuje te obiekty, a nie tylko bajty obecne w pliku ELF.
+
+### 12.2. Stos startowy
+
+`boot/entry_native.S` ustawia RSP na `vgk_boot_stack_top`; sam stos `vgk_boot_stack` ma 16 KiB i znajduje się w sekcji BSS. `build_inactive_page_tables()` sprawdza, czy cały zakres od `vgk_boot_stack` do `vgk_boot_stack_top` mieści się w jednym segmencie oznaczonym jako zapisywalny i niewykonywalny. Dopiero po tym mapuje wszystkie segmenty jądra.
+
+Wniosek statyczny: nowa mapa obejmuje stos używany przez zwykły przebieg jądra, o ile przekazane segmenty ELF są kompletne i prawidłowe. To nie dowodzi jednak, że mapa odziedziczona po firmware oraz nowa mapa są zgodne w chwili przełączenia; nie wykonano takiego przełączenia.
+
+### 12.3. Kod, dane globalne i obsługa wyjątków
+
+Ponieważ mapowane są całe segmenty ELF według `memory_size`, mapowanie obejmuje także obiekty statyczne w BSS (w tym GDT/TSS/IDT/IDTR i IST) oraz kod należący do segmentu wykonywalnego (w tym stuby wyjątków, jeżeli linker umieścił je w tym segmencie). Dane globalne i stos startowy pozostają w segmentach RW+NX, a kod w RX, zgodnie z flagami ELF i kontrolą W^X.
+
+Ograniczenie: audyt nie potwierdził przez wykonanie narzędzi ELF, że konkretne adresy wszystkich stubów, procedur obsługi i obiektów globalnych mieszczą się w oczekiwanych segmentach wynikowego pliku. Statyczna reguła linkera i źródło budowniczego wskazują taki zamiar, lecz pełny dowód wymaga uruchomienia kontroli ELF na zbudowanym obrazie oraz testów.
+
+### 12.4. Ważna granica: ciągłość starej i nowej mapy
+
+Nowy budowniczy tworzy mapowania tożsamościowe dla segmentów jądra, a więc zachowuje te same wartości adresów wirtualnych i fizycznych dla tych zakresów. Kontrakt CR3 wymaga jednak, by instrukcja wykonywana bezpośrednio po zapisie CR3, stos i wszystkie niezbędne dane były dostępne również pod starym korzeniem w momencie przejścia.
+
+W tej turze nie ustalono pełnej zawartości aktywnej mapy firmware dla wszystkich tych adresów ani nie porównano jej z nową mapą. Nie można zatem stwierdzić, że warunek ciągłości obu map jest już dowiedziony. Sam fakt, że kod obecnie działa pod mapą firmware, nie dowodzi, że nowa mapa obejmuje wszystkie zależności wywołania w chwili przełączenia.
+
+## 13. Ocena gotowości do przełączenia CR3
+
+### 13.1. Elementy potwierdzone statycznie
+
+- Nowa mapa obejmuje wszystkie segmenty wymienione w `VGK_BOOT_INFO.kernel_segments[]`, z długością `memory_size` i uprawnieniami wynikającymi z flag ELF.
+- Kod startowy wskazuje stos w BSS, a jądro sprawdza, czy cały zakres stosu należy do segmentu RW+NX.
+- Obiekty GDT/TSS/IDT/IDTR i stosy IST znajdują się w BSS, które reguła linkera włącza do segmentu danych RW.
+- Segmenty ELF są walidowane pod kątem W+X, nakładania zakresów i współdzielenia stron przez różne segmenty; adres wejścia musi należeć do segmentu wykonywalnego.
+- Przełączenie CR3 nadal nie występuje w badanej ścieżce jądra; przygotowane tablice pozostają nieaktywne.
+
+### 13.2. Warunki nadal nieudowodnione
+
+1. Kompletność i poprawność rzeczywistych wpisów `kernel_segments[]` względem wynikowego obrazu ELF w uruchomionym teście.
+2. Dostępność wszystkich wymaganych zakresów pod aktywną mapą firmware i pod nową mapą w całym krytycznym oknie przejścia.
+3. Pełna lista zależności kodu wykonywanego bezpośrednio po zapisie CR3, w tym odwołań do danych, stałych i procedur pomocniczych.
+4. Zachowanie prawidłowej obsługi NMI i machine-check podczas przejścia; samo `CLI` nie wyłącza tych zdarzeń.
+5. Poprawność polityki TLB/PCID/PGE oraz rzeczywiste unieważnianie wpisów — nadal brak implementacji i testu przełączenia.
+6. Skuteczna ochrona R/O przez CR0.WP=1 oraz testy naruszeń uprawnień po aktywacji.
+
+### 13.3. Decyzja audytowa
+
+**Nie ma podstaw do uznania VGK za gotowy do przełączenia CR3.** Potwierdzono istotną część kompletności nowej mapy na poziomie źródeł: segmenty ELF są mapowane w całości, a stos startowy jest sprawdzany pod kątem przynależności do segmentu RW+NX. Nie dowiedziono jednak ciągłości starej i nowej mapy, zachowania wyjątków w krytycznym oknie ani polityki TLB/PCID/PGE.
+
+Nie wprowadzać kodu aktywacji i nie zmieniać rejestrów kontrolnych w ramach tego audytu. Następny etap powinien zweryfikować konstrukcję metadanych `kernel_segments[]` po stronie ładowacza, wynikowy obraz ELF oraz pełną listę zależności stubu przełączenia. Wymaga to osobnych testów; nie należy ich deklarować jako wykonanych w tej sesji.
+
+## 14. Kontrola zgodności dokumentacyjnej — uzupełnienie
+
+Uzupełnienie punktów 12–13 nie zmienia kodu, kontraktu startowego ani wymagań nadrzędnych. Doprecyzowuje jedynie zakres mapowania istniejącego budowniczego i wyraźnie oddziela potwierdzenie statyczne od warunków nieudowodnionych. Zachowano zasadę, że aktywacja CR3 wymaga osobnego projektu, testów i zgody właściciela. Nie stwierdza się pełnej zgodności implementacji VGK z całym dokumentem głównych założeń na podstawie tego audytu.
