@@ -22,6 +22,10 @@ typedef struct {
 static int mock_write(void *context, uint16_t port, uint32_t value)
 {
     MOCK *m = (MOCK *)context;
+    if (port == UINT16_C(0x0CFC)) {
+        ++m->config_data_writes;
+        return -1;
+    }
     if (port != UINT16_C(0x0CF8) || !m->critical)
         return -1;
     m->selector = value;
@@ -43,8 +47,10 @@ static int mock_read(void *context, uint16_t port, uint32_t *value)
     offset = (uint16_t)(m->selector & 0xFCU);
     ++m->data_reads;
 
-    if (bus == m->fail_bus && device == m->fail_device &&
-        function == m->fail_function && offset == (uint16_t)m->fail_offset)
+    if (m->fail_bus >= 0 && bus == (uint8_t)m->fail_bus &&
+        m->fail_device >= 0 && device == (uint8_t)m->fail_device &&
+        m->fail_function >= 0 && function == (uint8_t)m->fail_function &&
+        m->fail_offset >= 0 && offset == (uint16_t)m->fail_offset)
         return -1;
 
     if (device == 2U && function == 0U) {
