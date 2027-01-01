@@ -1,0 +1,138 @@
+# Audyt tablic stron i ochrony pamięci — uzupełnienie PR #106
+
+**Data:** 1 stycznia 2027 r.  
+**Status:** audyt statyczny; dokumentacja wyłącznie; bez zmian kodu i testów.  
+**Badana gałąź:** `fix/pci-incomplete-boot-protocol`, baza PR #106.  
+**Zakres:** przygotowanie nieaktywnych tablic stron, kontrola stanu CR0/CR3/CR4/EFER, uprawnienia stron, warunki przyszłego przełączenia CR3.
+
+## 1. Zakres i metoda
+
+Odczytano statycznie następujące pliki:
+
+- `src/paging.c`, `include/vgk_paging.h`;
+- `src/kernel_native.c`;
+- `src/paging_state.c`, `include/vgk_paging_state.h`;
+- `src/paging_preflight.c`, `include/vgk_paging_preflight.h`;
+- `src/paging_ranges.c`, `include/vgk_paging_ranges.h`;
+- `src/paging_requirements.c`;
+- `include/vgk_boot_info.h`, `include/vgk_memory.h`;
+- `boot/entry_native.S`;
+- `tests/test_paging.c`, `tests/test_paging_state.c`, `tests/test_paging_preflight.c`.
+
+Nie uruchamiano testów, CI ani QEMU. Nie wykonywano prób na fizycznym sprzęcie. Ustalenia odnoszą się do wskazanych plików i badanej gałęzi, a nie do każdej gałęzi repozytorium.
+
+## 2. Co jest już przygotowywane
+
+### 2.1. Budowanie tablic
+
+`vgk_paging_init()` tworzy korzeń czteropoziomowych tablic w przekazanej, wyrównanej i zarezerwowanej puli. Sprawdza szerokość adresu fizycznego, zakres całej puli, wyrównanie i możliwość adresowania jej w przyjętym modelu tożsamościowym.
+
+`vgk_paging_map()` oraz `vgk_paging_map_range()` sprawdzają wyrównanie, kanoniczność adresów wirtualnych, granice adresów fizycznych, przepełnienia, obsługę NX, pojemność puli i konflikty istniejących mapowań. Duże strony i nieprawidłowe wpisy pośrednie są odrzucane.
+
+### 2.2. Uprawnienia i aliasy
+
+Wpisy liściowe są tworzone jako mapowania nadzorcy. Strony niewykonywalne otrzymują NX, strony zapisywalne otrzymują R/W, a kombinacja zapisu i wykonania W+X jest odrzucana. Kontrola aliasów sprawdza, czy ta sama strona fizyczna nie uzyska sprzecznych uprawnień przez różne adresy wirtualne; sprawdzane są również atrybuty pamięci podręcznej.
+
+### 2.3. Zakresy mapowane przez jądro
+
+`vgk_paging_ranges_build()` i `build_inactive_page_tables()` przygotowują mapowania tożsamościowe dla:
+
+- segmentów jądra ELF;
+- struktury `VGK_BOOT_INFO`;
+- znormalizowanej mapy pamięci;
+- zarezerwowanej puli tablic stron;
+- zweryfikowanego RSDP;
+- framebufferu, gdy potwierdzono bezpieczny typ pamięci UC;
+- zweryfikowanych okien MMIO APIC.
+
+Protokół startowy i mapa pamięci są mapowane jako tylko do odczytu i NX. Pula tablic stron pozostaje RW+NX, aby budowniczy mógł z niej korzystać. Segmenty ELF otrzymują uprawnienia wynikające z ich flag. Stos startowy jest sprawdzany pod kątem przynależności do segmentu zapisywalnego i niewykonywalnego.
+
+### 2.4. Kontrola pojemności
+
+Przed alokacją tablic wykonywany jest wspólny preflight. Niezależny kalkulator wymagań zlicza potrzebne poziomy tablic, a test jednostkowy porównuje wynik kalkulatora z rzeczywistym zużyciem budowniczego dla zestawu mapowań testowych. W przypadku późniejszego błędu mapowania dokumentacja modułu nakazuje odrzucić cały nieaktywny zestaw, ponieważ wcześniejsze strony zakresu mogły już zostać zmapowane.
+
+## 3. Kluczowa kwestia: CR0.WP i rzeczywista ochrona stron tylko do odczytu
+
+### 3.1. Ustalenie
+
+`vgk_paging_state_capture()` odczytuje CR0, CR3, CR4 i EFER bez ich zmieniania. Dekoder zapisuje stan `CR0.WP` w polu `write_protect_enabled`. Jądro raportuje ten stan diagnostycznie.
+
+Jednak `vgk_paging_state_allows_four_level_builder()` dopuszcza budowniczego, gdy stronicowanie jest aktywne, tryb jest czteropoziomowy, procesor obsługuje NX i EFER.NXE jest włączone. Funkcja nie wymaga `CR0.WP = 1`. Test `tests/test_paging_state.c` sprawdza odczyt stanu WP=1, ale nie sprawdza, że stan WP=0 blokuje użycie przygotowanych mapowań jako skutecznej ochrony.
+
+### 3.2. Znaczenie architektoniczne
+
+Intel Software Developer’s Manual, Volume 3, sekcja 6.11.3 („Page Type”), wyjaśnia, że przy `CR0.WP = 0` zapisy wykonywane w trybie nadzorcy ignorują ochronę stron tylko do odczytu. Ustawienie `CR0.WP = 1` powoduje respektowanie ochrony R/W również przez kod nadzorcy.
+
+Źródło: [Intel® 64 and IA-32 Architectures Software Developer’s Manual, Volume 3](https://cdrdv2-public.intel.com/922486/325384-092-sdm-vol-3abcd.pdf), sekcja 6.11.3.
+
+Wniosek: same wpisy R/W=0 nie zapewniają ochrony przed zapisem przez kod jądra, jeśli CR0.WP pozostaje wyłączone. Jest to szczególnie istotne dla mapowania `VGK_BOOT_INFO` i mapy pamięci jako tylko do odczytu.
+
+### 3.3. Zalecenie — bez zmiany kodu
+
+Przed uznaniem nowych tablic za aktywną granicę ochrony należy zaprojektować i zatwierdzić osobny warunek aktywacji, który potwierdza `CR0.WP = 1`. Nie należy utożsamiać warunku „można zbudować tablice” z warunkiem „można bezpiecznie aktywować ochronę”.
+
+Wymagane testy przyszłego mechanizmu powinny obejmować co najmniej:
+- stan WP=0: aktywacja ochronna musi zostać zablokowana albo kontrolowanie ustawić WP przed uznaniem ochrony za aktywną;
+- stan WP=1: można przejść do dalszej walidacji;
+- po aktywacji: próba zapisu przez nadzorcę do strony R/O musi wywołać oczekiwany błąd strony;
+- strony RW muszą pozostać zapisywalne, a strony NX nie mogą być wykonywane.
+
+Nie proponuje się teraz samodzielnego dopisywania instrukcji zmieniających CR0. Zmiana rejestrów kontrolnych wymaga osobnego projektu kolejności, testów i procedury awaryjnej.
+
+## 4. Przełączenie CR3 — stan obecny i brakujący etap
+
+W badanym `src/kernel_native.c` budowniczy tworzy nieaktywne tablice i raportuje ich gotowość. Kod jawnie stwierdza, że nie ładuje CR3 ani nie zmienia rejestrów ochrony procesora. `src/paging_state.c` zawiera odczyt CR3, ale nie zapisuje go. `boot/entry_native.S` ustawia stos i przekazuje sterowanie do jądra; w badanym pliku nie ma przełączenia CR3.
+
+W badanym zakresie nie potwierdzono więc aktywacji nowego korzenia ani egzekwowania przygotowanych mapowań przez procesor. To zgodne z obecnym etapem diagnostycznym i nie jest samo w sobie błędem.
+
+Przed przyszłym przełączeniem CR3 trzeba odrębnie sprawdzić i udokumentować:
+1. czy nowa mapa obejmuje cały kod wykonywany bezpośrednio po przełączeniu oraz aktualny stos;
+2. czy dostępne i poprawnie mapowane są potrzebne dane globalne, GDT, IDT, TSS, stosy IST i procedury obsługi wyjątków/przerwań;
+3. czy pula tablic i wszystkie struktury używane w trakcie przełączenia pozostają dostępne;
+4. czy wszystkie aktywne adresy i zakresy mają zgodną interpretację fizyczną, wirtualną i kanoniczną;
+5. czy stan CR0.WP, EFER.NXE, CR4.PAE i tryb czteropoziomowy spełniają warunki docelowej mapy;
+6. jak obsłużone zostaną PCID, wpisy globalne i unieważnianie TLB, zgodnie z rzeczywistym stanem CR4 oraz CR3;
+7. jak zachowana zostanie bezpieczna obsługa błędu strony podczas i po przełączeniu;
+8. jak system wróci do bezpiecznego stanu albo zatrzyma się, jeśli walidacja przed przełączeniem nie powiedzie się.
+
+Nie należy wykonywać przełączenia CR3, dopóki powyższe warunki nie zostaną zweryfikowane i objęte osobnymi testami.
+
+## 5. Pozostałe granice ochrony
+
+- Budowniczy odrzuca W+X i kontroluje aliasy fizyczne, lecz skuteczność ochrony stron R/O w trybie nadzorcy zależy również od CR0.WP.
+- NX jest warunkiem dopuszczenia budowniczego: wymagane są obsługa NX przez CPU i włączone EFER.NXE.
+- Stan SMEP i SMAP jest odczytywany diagnostycznie, ale badany mechanizm nie włącza tych funkcji. Ich przyszłe użycie wymaga odrębnego sprawdzenia mapowań, dostępu do danych i obsługi kodu jądra.
+- Obecne mapowania są tożsamościowe i dotyczą jawnie wymienionych obiektów. Nie są jeszcze pełnym projektem przestrzeni adresowej systemu ani izolacji procesów.
+- Obecny alokator pamięci jest przeznaczony dla wczesnego etapu jednordzeniowego; nie wolno zakładać, że zapewnia synchronizację dla SMP.
+- Testy jednostkowe sprawdzają strukturę wpisów, uprawnienia, NX, W^X, aliasy, granice i błędy pojemności. Nie dowodzą, że procesor egzekwuje nowe mapowania, ponieważ nowe tablice nie są aktywowane.
+- Nie wykonano testów na fizycznym sprzęcie w tej turze.
+
+## 6. Wnioski audytu
+
+1. Budowanie nieaktywnych tablic stron ma rozbudowane kontrole zakresów, pojemności, kanoniczności, NX, W^X i konfliktów aliasów.
+2. Jądro przygotowuje odrębne uprawnienia dla segmentów ELF oraz wybranych obiektów startowych i urządzeń.
+3. Nieaktywne tablice nie są obecnie przełączane do CR3; ochrona wynikająca z nowych mapowań nie jest jeszcze aktywna.
+4. Zidentyfikowano istotny warunek do projektu aktywacji: `CR0.WP` musi być włączone, aby kod nadzorcy respektował strony tylko do odczytu.
+5. Obecna funkcja dopuszczająca budowanie nie sprawdza WP. Nie należy jednak bez osobnej decyzji zmieniać jej znaczenia; właściwe jest zaprojektowanie i przetestowanie osobnej bramki aktywacji.
+6. Przed przełączeniem CR3 konieczny jest audyt kompletności mapowania kodu, stosów, struktur przerwań i procedury TLB/PCID/global pages.
+7. Nie wprowadzono poprawek i nie uruchamiano testów ani CI.
+
+## 7. Kontrola zgodności dokumentacyjnej
+
+**Dokument odniesienia:** `docs/GLÓWNE_ZAŁOŻENIA_SYSTEMOWE.md`, branch `docs/governance-document-registry`, PR #103 Draft; oraz `docs/governance/REJESTR_DOKUMENTOW_NADRZEDNYCH.md` z tej samej gałęzi.
+
+Sprawdzono cały dostępny dokument głównych założeń i rejestr. Niniejsze uzupełnienie:
+- nie zmienia, nie usuwa, nie przemianowuje i nie obchodzi żadnego wymagania nadrzędnego;
+- rozdziela stan istniejący, ustalenia audytu, propozycje i testy przyszłe;
+- nie przedstawia nieaktywnej ochrony jako wdrożonej;
+- zachowuje wymóg pracy przez PR i brak zgody na scalanie bez decyzji właściciela.
+
+**Punkty merytorycznie powiązane:** odtworzone roboczo punkty 14, 26–30, 33, 46, 50, 51 i 58 dotyczące mapowania i ochrony pamięci, rozdzielenia uprawnień, alokacji, urządzeń, izolacji, odmowy niedozwolonych działań, integralności i weryfikacji przed wydaniem. Są to numery aneksu rekonstrukcyjnego 1–59, który sam dokument nadrzędny oznacza jako wymagający potwierdzenia właściciela. Nie przypisuje się im statusu dosłownie potwierdzonych oryginalnych punktów.
+
+**Punkty niezmieniane:** pozostała treść dokumentu nadrzędnego, w tym potwierdzone tytuły punktów 60 i 61 oraz zachowany zakres punktu 65, nie jest zmieniana przez ten audyt. Nie wyciąga się wniosku o pełnej zgodności implementacji systemu na podstawie samego uzupełnienia dokumentacji.
+
+**Wynik:** brak konfliktu dokumentacyjnego wykrytego w zakresie tej zmiany; pełna zgodność całego VGK z wszystkimi założeniami nie jest tym samym potwierdzona.
+
+## 8. Następny etap
+
+Kontynuować audyt statyczny przejścia od przygotowania tablic do bezpiecznej aktywacji: kompletność mapowania struktur CPU, obsługa CR0.WP, CR3/PCID/TLB, GDT/IDT/TSS/IST i testy negatywne. Każda zmiana kodu wymaga osobnej zgody właściciela. PR #106 pozostaje Draft i nie wolno go scalać bez wyraźnej zgody.
