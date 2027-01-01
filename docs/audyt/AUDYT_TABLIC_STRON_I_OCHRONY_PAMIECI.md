@@ -176,3 +176,40 @@ Obecna inicjalizacja TSS przekazuje `RSP0 = 0`. Jest to zgodne z aktualnym ogran
 ### 9.5. Wniosek
 
 VGK ma przygotowane struktury GDT/TSS/IDT/IDTR i oddzielne stosy IST, a dedykowane obrazy QEMU potrafią aktywować je do testów wyjątków. Zwykły przebieg jądra ich jeszcze nie ładuje, a testy aktywacji nie dowodzą zgodności z nowym CR3. Kompletność mapowania sekcji `.bss.ist`, stubów, GDT/IDT/TSS oraz konfiguracja RSP0 pozostają wymaganiami do sprawdzenia przed przyszłym przełączeniem tablic stron.
+
+
+## 10. Uzupełnienie: linker i pokrycie stosów IST przez segmenty ELF
+
+### 10.1. Potwierdzenie konfiguracji linkera
+
+Dalsza kontrola plików `linker-native.ld`, `boot/uefi/elf_loader.c` oraz `tests/check_native_kernel.py` pozwala doprecyzować zastrzeżenie z punktu 9.3.
+
+W `linker-native.ld` sekcja:
+```ld
+.bss (NOLOAD) : ALIGN(0x1000)
+{
+    *(COMMON)
+    *(.bss*)
+} :data
+```
+obejmuje podsekcje zaczynające się od `.bss`, w tym `.bss.ist`, i przypisuje je do programu `PT_LOAD` o uprawnieniach RW (PHDR `data PT_LOAD FLAGS(6)`). Sekcje `.text`, `.rodata` i `.data/.bss` są rozdzielone na osobne PHDR o flagach odpowiednio RX, R i RW.
+
+### 10.2. Potwierdzenie w kontroli ELF
+
+`tests/check_native_kernel.py` zawiera jawne kontrole czterech symboli stosów IST:
+- `vgk_ist_double_fault_stack`;
+- `vgk_ist_nmi_stack`;
+- `vgk_ist_machine_check_stack`;
+- `vgk_ist_page_fault_stack`.
+
+Kontrola wymaga dla każdego symbolu typu BSS rozmiaru 16 KiB, wyrównania 4096 bajtów oraz całkowitego zawarcia w końcowej, zerowanej części segmentu `PT_LOAD` z prawami RW i bez X. Ten sam skrypt sprawdza obecność obiektów `vgk_kernel_idt` (4096 bajtów) i `vgk_kernel_idtr` (10 bajtów) w BSS oraz ich wyrównanie. `vgk_kernel_tss` i `vgk_kernel_gdt` również są statycznymi obiektami BSS w `src/kernel_native.c`, zatem zgodnie z regułą linkera należą do segmentu danych RW, NX; skrypt nie ma jednak osobnej asercji symbolicznej dla tych dwóch obiektów.
+
+### 10.3. Zachowanie ładowarki ELF
+
+`boot/uefi/elf_loader.c` alokuje dla każdego segmentu `PT_LOAD` zakres wynikający z `p_memsz`, zeruje cały obszar pamięci segmentu, a następnie kopiuje `p_filesz` bajtów z obrazu. Dzięki temu końcowa część segmentu zawierająca BSS, w tym stosy IST, otrzymuje zerową zawartość przy ładowaniu.
+
+### 10.4. Skorygowany wniosek
+
+Statyczna analiza źródeł potwierdza, że linker włącza `.bss.ist` do RW `PT_LOAD`, a istniejący skrypt kontrolny zawiera jawne asercje dla położenia, rozmiaru i wyrównania czterech stosów IST oraz obiektów IDT/IDTR. W związku z tym wcześniejsze zastrzeżenie o niepotwierdzonym objęciu stosów IST segmentami ładowalnymi zostaje zawężone: **układ jest potwierdzony na poziomie konfiguracji linkera i kodu testu, ale nie wykonano w tej sesji kompilacji ani testu ELF, więc nie przedstawiamy wyniku wykonania jako zaliczonego.**
+
+Nadal trzeba osobno potwierdzić, że wszystkie te zakresy zostaną poprawnie odwzorowane przez nową tablicę stron. W aktualnej ścieżce budowniczy mapuje każdy segment jądra na podstawie `VGK_BOOT_INFO.kernel_segments[]` i jego flag ELF; jest to spójne z objęciem BSS segmentem RW+NX, ale nie jest dowodem aktywnej ochrony, ponieważ nowe CR3 pozostaje niezaładowane.
