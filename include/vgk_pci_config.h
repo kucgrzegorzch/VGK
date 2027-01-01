@@ -16,15 +16,16 @@ typedef enum {
     VGK_PCI_CONFIG_OK = 0,
     VGK_PCI_CONFIG_INVALID_ARGUMENT = -1,
     VGK_PCI_CONFIG_UNSUPPORTED_SEGMENT = -2,
-    VGK_PCI_CONFIG_IO_ERROR = -3
+    VGK_PCI_CONFIG_IO_ERROR = -3,
+    VGK_PCI_CONFIG_NOT_QUIESCENT = -4
 } VGK_PCI_CONFIG_RESULT;
 
 typedef struct {
     void *context;
     int (*write_port32)(void *context, uint16_t port, uint32_t value);
     int (*read_port32)(void *context, uint16_t port, uint32_t *value);
-    uintptr_t (*enter_critical)(void *context);
-    void (*leave_critical)(void *context, uintptr_t state);
+    int (*begin_transaction)(void *context, uintptr_t *state);
+    void (*end_transaction)(void *context, uintptr_t state);
 } VGK_PCI_CONFIG_IO;
 
 /*
@@ -32,8 +33,9 @@ typedef struct {
  *
  * This operation writes only the address selector at CF8 and reads data
  * from CFC. It never writes to PCI configuration data. The caller must
- * provide callbacks that serialize the CF8/CFC pair and preserve the local
- * interrupt state. The native backend is BSP-only until SMP locking exists.
+ * provide callbacks that serialize the CF8/CFC pair. The native backend
+ * requires local interrupts to be disabled already and fails closed otherwise.
+ * It is BSP-only until SMP locking exists.
  */
 VGK_PCI_CONFIG_RESULT vgk_pci_config_mech1_read32(
     const VGK_PCI_CONFIG_IO *io,
