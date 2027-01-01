@@ -39,28 +39,34 @@ static int x86_read_port32(void *context, uint16_t port, uint32_t *value)
     return 0;
 }
 
-static uintptr_t x86_enter_critical(void *context)
+static int x86_begin_transaction(void *context, uintptr_t *flags)
 {
-    uintptr_t flags;
     (void)context;
+    if (flags == 0)
+        return -1;
 
     __asm__ volatile (
-        "pushfq\n\t"
-        "popq %0\n\t"
-        "cli"
-        : "=r"(flags)
+        "pushfq\\n\\t"
+        "popq %0"
+        : "=r"(*flags)
         :
         : "memory");
-    return flags;
+
+    /*
+     * Do not enable or disable interrupts here. The ordinary VGK kernel
+     * path currently keeps IF clear. Refuse access if a caller violates
+     * that precondition; this also keeps STI absent from the kernel image.
+     */
+    if ((*flags & (uintptr_t)UINT64_C(0x200)) != 0U)
+        return -1;
+    return 0;
 }
 
-static void x86_leave_critical(void *context, uintptr_t flags)
+static void x86_end_transaction(void *context, uintptr_t flags)
 {
     (void)context;
-
-    /* Restore IF only when it was enabled on entry; otherwise keep CLI. */
-    if ((flags & (uintptr_t)(1U << 9)) != 0U)
-        __asm__ volatile ("sti" : : : "memory");
+    (void)flags;
+    /* IF was required to be clear and remains clear for the whole transaction. */
 }
 
 int vgk_pci_config_x86_initialize(VGK_PCI_CONFIG_IO *io)
@@ -71,7 +77,7 @@ int vgk_pci_config_x86_initialize(VGK_PCI_CONFIG_IO *io)
     io->context = 0;
     io->write_port32 = x86_write_port32;
     io->read_port32 = x86_read_port32;
-    io->enter_critical = x86_enter_critical;
-    io->leave_critical = x86_leave_critical;
+    io->begin_transaction = x86_begin_transaction;
+    io->end_transaction = x86_end_transaction;
     return 0;
 }
