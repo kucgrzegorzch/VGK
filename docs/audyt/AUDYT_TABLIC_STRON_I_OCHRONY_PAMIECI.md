@@ -1342,3 +1342,259 @@ Rozdział porządkuje przyszłe raportowanie błędów i nie zmienia zachowania 
 
 **Wynik:** w granicach tej zmiany dokumentacyjnej nie stwierdzono konfliktu z udokumentowanym ograniczeniem nieaktywnego CR3. Pełna zgodność systemu pozostaje niepotwierdzona.
 
+
+
+## 29. Niezależna kontrola kompletności obiektów pamięci przed przyszłym przełączeniem korzenia
+
+### 29.1. Cel i granice
+
+Celem jest określenie, jakie obiekty muszą być dostępne przed, w trakcie i po ewentualnym przyszłym przełączeniu CR3, oraz jak niezależnie sprawdzić ich obecność i prawa w korzeniu bieżącym i docelowym.
+
+Ten rozdział rozwija inwentarz z rozdziału 23 oraz specyfikację testu dwóch korzeni z rozdziału 25. Nie stwierdza, że wszystkie wymienione obiekty są już mapowane w obu korzeniach. Nie wprowadza aktywacji CR3, nie zmienia kodu i nie tworzy gotowego API.
+
+Kontrole należy rozdzielić na cztery niezależne wyniki:
+1. **kompletność manifestu** — czy lista wymaganych obiektów i ich źródeł jest pełna i spójna;
+2. **kompletność zakresów** — czy każdy obiekt ma prawidłowy, niepusty i bezpiecznie wyliczony zakres;
+3. **weryfikacja rzeczywistych tablic** — czy wskazany korzeń faktycznie mapuje wymagane strony i nadaje im właściwe prawa;
+4. **gotowość do aktywacji** — osobna, przyszła bramka obejmująca również stan CPU, kod przejścia, stos, obsługę wyjątków i politykę TLB.
+
+PASS na wcześniejszym etapie nie oznacza PASS na etapach późniejszych. W szczególności poprawny manifest nie dowodzi, że mapowania istnieją, a poprawne mapowania nie upoważniają do zapisania CR3.
+
+### 29.2. Ustalenia źródłowe z badanego kodu
+
+W badanej gałęzi potwierdzono następujące źródła obiektów i metadanych:
+
+- `VGK_BOOT_INFO` opisuje segmenty jądra ELF, mapę pamięci, pulę tablic stron, framebuffer, RSDP i znormalizowane dane PCI. Struktura jest statycznym obiektem ładowacza UEFI.
+- Ładowacz tworzy znormalizowaną mapę pamięci w statycznej tablicy `vgk_memory_map`, a przed `ExitBootServices` ponownie pobiera mapę i jej klucz.
+- Pula tablic stron jest przydzielana przed `ExitBootServices`; jej adres i liczba stron są przekazywane w `VGK_BOOT_INFO`.
+- Segmenty ELF są opisywane przez `kernel_segments[]`, z osobnymi flagami odczytu, zapisu i wykonania. Walidator odrzuca segment W+X.
+- Punkt wejścia jądra ustanawia prywatny stos startowy. Badany kod jądra przechowuje w BSS obiekty GDT, TSS, IDT i IDTR.
+- Stosy IST1–IST4 są statycznymi obszarami BSS, każdy o rozmiarze 16 KiB i wyrównaniu do strony. Ich przeznaczenie obejmuje #DF, NMI, #MC i #PF.
+- `boot/exception_stubs.S` zawiera kod stubów wyjątków. Komentarze wskazują, że nie wszystkie ścieżki są jeszcze podłączone do aktywnej IDT.
+- Zwykła ścieżka jądra przygotowuje część struktur deskryptorowych, ale nie wykonuje `LGDT`, `LTR` ani `LIDT`. Nie wolno więc traktować ich jako aktywnych tylko dlatego, że istnieją w pamięci.
+- Przed `ExitBootServices` ładowacz korzysta z buforów i usług firmware. Po pomyślnym wyjściu nie może polegać na wskaźnikach do usług, protokołów ani uchwytów UEFI.
+
+Powyższe ustalenia identyfikują źródła obiektów. Nie stanowią pomiaru rzeczywistych mapowań bieżącego korzenia firmware ani potwierdzenia, że każdy zakres jest już kompletnie mapowany w korzeniu docelowym VGK.
+
+### 29.3. Wymagany format wpisu manifestu
+
+Każdy wpis manifestu powinien zawierać co najmniej:
+
+| Pole | Znaczenie i reguła |
+|---|---|
+| `object_id` | Stabilny, unikalny identyfikator obiektu. |
+| `object_class` | Klasa: kod, dane, stos, protokół, mapa, tablice, deskryptory, wyjątki, urządzenie lub diagnostyka. |
+| `source_kind` | Źródło zakresu: ELF/linker, symbol, `VGK_BOOT_INFO`, mapa pamięci, alokator, deskryptor CPU lub jawny opis. |
+| `source_id` | Nazwa symbolu, segmentu, pola protokołu albo identyfikator alokacji, z którego pochodzi zakres. |
+| `virtual_base` | Początkowy adres wirtualny; brak wiarygodnej wartości oznacza NIEZWERYFIKOWANY. |
+| `physical_base` | Początkowy adres fizyczny; nie wolno wyprowadzać go z VA bez dowodu mapowania. |
+| `byte_length` | Rzeczywista długość obiektu w bajtach, większa od zera. |
+| `page_count` | Liczba stron obejmujących pełny zakres po bezpiecznym zaokrągleniu. |
+| `required_permissions` | Wymagane efektywne prawa: R/W/X oraz U/S; W+X jest zabronione. |
+| `memory_class` | RAM jądra, RAM ładowacza, pula tablic, firmware, ACPI, MMIO, framebuffer lub inna jawnie zatwierdzona klasa. |
+| `cache_policy` | Wymagana polityka pamięci podręcznej, jeśli ma zastosowanie. |
+| `source_evidence` | Referencja do artefaktu builda, symboli, protokołu lub pomiaru; sama nazwa nie jest dowodem. |
+| `criticality` | Krytyczny dla przejścia, wymagany po starcie, opcjonalny albo diagnostyczny. |
+| `lifetime_phase` | Faza życia: przed ExitBootServices, po ExitBootServices, podczas przejścia, po przejściu lub długotrwała. |
+| `required_in_old_root` | Czy obiekt musi być dostępny w korzeniu bieżącym. |
+| `required_in_new_root` | Czy obiekt musi być dostępny w korzeniu docelowym. |
+| `same_va_in_both_roots` | Czy ten sam adres wirtualny musi wskazywać ten sam obiekt w obu korzeniach. |
+| `contiguity_required` | Czy zakres musi być ciągły w VA, PA, czy w obu przestrzeniach; nie wolno domyślnie utożsamiać tych wymagań. |
+| `guard_policy` | Wymagane strony ochronne lub jawne stwierdzenie, że nie są jeszcze wdrożone. |
+| `verification_status` | PASS, FAIL albo NIEZWERYFIKOWANY dla konkretnej kontroli i konkretnego korzenia. |
+| `verification_source` | Czy wynik pochodzi z modelu, buildera, niezależnego czytnika, firmware czy testu sprzętowego. |
+| `notes` | Ograniczenia i zależności, bez zastępowania nimi pól maszynowych. |
+
+Manifest musi przechowywać długość bajtową i liczbę stron jako odrębne wartości. Ostatnia strona może zawierać bajty spoza logicznej długości obiektu; walidator musi jednak sprawdzić cały zakres stron, prawa sąsiednich obiektów i brak niezamierzonego współdzielenia strony.
+
+Każde pole adresowe musi mieć jawnie określoną przestrzeń adresową. Adres symbolu linkera, adres wirtualny, adres fizyczny i wskaźnik używany przez testowy resolver nie są zamienne.
+
+### 29.4. Minimalny inwentarz obiektów
+
+Poniższa tabela jest wymaganym szkieletem manifestu. Konkretne adresy i rozmiary muszą być pobierane z artefaktów właściwego wydania lub wiarygodnych danych startowych. Nie wolno wpisywać przykładowych adresów jako wartości rzeczywistych.
+
+| Identyfikator | Obiekt i źródło zakresu | Wymagane prawa / klasa | Wymaganie dla korzeni |
+|---|---|---|---|
+| `KERNEL.TEXT.*` | Każdy wykonywalny segment ELF; `VGK_BOOT_INFO.kernel_segments[]` i artefakt ELF | R-X, RAM jądra | W obu korzeniach podczas przejścia; identyczny VA, jeśli kod jest wykonywany przed i po zmianie |
+| `KERNEL.RODATA.*` | Każdy segment tylko do odczytu ELF | R-O, NX, RAM jądra | W obu, jeżeli jest używany w ścieżce przejścia |
+| `KERNEL.DATA.*` | Każdy segment danych ELF | R-W, NX, RAM jądra | W obu, jeśli kod przejścia lub obsługa błędu korzysta z tych danych |
+| `KERNEL.BSS.*` | BSS w segmentach ELF, symbole i mapa linkera | R-W, NX, RAM jądra | W obu dla aktywnych obiektów; nie zakładać, że BSS jest osobnym segmentem |
+| `KERNEL.ENTRY` | Adres wejścia przekazany w protokole i planie ELF | R-X | W obu do chwili zakończenia wejścia; zgodność z wykonywalnym segmentem obowiązkowa |
+| `KERNEL.STACK` | `vgk_boot_stack`, `vgk_boot_stack_top`, mapa linkera | R-W, NX, RAM jądra | W obu przez cały kod wykonywany na tym stosie; ciągłość VA wymagana |
+| `BOOT.INFO` | Obiekt `boot_info` / adres przekazany w RDI | R-O po przekazaniu, NX, RAM ładowacza/boot | W obu do zakończenia ostatniego odczytu; nie może zniknąć w trakcie przejścia |
+| `BOOT.MEMORY_MAP` | `memory_map_address`, `memory_map_size` | R-O, NX, RAM ładowacza/boot | W obu, dopóki jądro lub przejście odczytuje mapę; pełny zakres wszystkich wpisów |
+| `BOOT.PAGE_TABLE_POOL` | `page_table_pool_base`, `page_table_pool_pages` | R-W, NX, RAM zarezerwowany | W korzeniu, w którym builder lub czytnik używa puli; w obu, jeśli jest dotykana podczas przejścia |
+| `CPU.GDT` | Symbol obiektu GDT i limit GDTR | R-O po zbudowaniu, NX, RAM jądra | W korzeniu, w którym może nastąpić lub trwać użycie GDT; oba przy zmianie w trakcie przejścia |
+| `CPU.GDTR` | Obiekt wskaźnika GDTR i jego zakres | R-O, NX, RAM jądra | W korzeniu, w którym wykonywana jest instrukcja ładowania GDT |
+| `CPU.IDT` | Tablica 256 bram IDT | R-O po zbudowaniu, NX, RAM jądra | W korzeniu aktywnej IDT; przy przejściu musi pozostać dostępna bez przerwy |
+| `CPU.IDTR` | Obiekt IDTR i limit tablicy | R-O, NX, RAM jądra | Jak dla IDT; pełny zakres limitu musi być mapowany |
+| `CPU.TSS` | Obiekt TSS i deskryptor TSS w GDT | R-W podczas inicjalizacji, później według użycia, NX | W korzeniu, w którym TSS jest załadowany i używany |
+| `CPU.IST1`–`CPU.IST4` | Cztery obszary BSS, po 16 KiB według obecnego nagłówka | R-W, NX, RAM jądra | W każdym korzeniu, w którym aktywna IDT może skierować wyjątek na dany IST |
+| `EXC.STUBS` | Zakresy kodu z `boot/exception_stubs.S` i symbole linkera | R-X, RAM jądra | W każdym korzeniu, w którym odpowiadające im bramki IDT mogą zostać wywołane |
+| `EXC.DISPATCH` | Funkcje i dane wywoływane przez stuby | R-X dla kodu; R-W/NX dla danych | W każdym korzeniu obsługującym dany wyjątek |
+| `EXC.STACKS` | Stosy używane przez ścieżki wyjątków poza IST, jeśli istnieją | R-W, NX | W każdym korzeniu, w którym ścieżka może z nich korzystać |
+| `TRANSITION.CODE` | Przyszły, jawnie oznaczony stub przełączenia CR3 | R-X | Obowiązkowo w obu korzeniach pod tym samym VA przez cały moment przełączenia |
+| `TRANSITION.STACK` | Stos używany przez stub przejścia | R-W, NX | Obowiązkowo w obu pod tym samym VA; pełny stos i obszar zapasowy |
+| `TRANSITION.DATA` | Deskryptor przejścia, parametry CR3 i tymczasowe dane | R-O lub R-W zależnie od fazy, NX | W obu, jeżeli są odczytywane po zmianie CR3 |
+| `FAULT.PATH` | Kod, dane i stos awaryjnego zatrzymania/raportowania | R-X dla kodu; R-W/NX dla danych i stosu | W obu korzeniach aż do osiągnięcia bezpiecznego stanu |
+| `ACPI.RSDP` | Adres RSDP z protokołu startowego | R-O, NX, ACPI/firmware | W korzeniu, w którym następuje odczyt; nie jest automatycznie wymagany po zakończeniu parsowania |
+| `ACPI.TABLES` | Tabele ACPI faktycznie używane przez jądro | R-O, NX, ACPI/firmware | Zależnie od czasu życia parsera i późniejszego użycia |
+| `DEVICE.MMIO.*` | Zweryfikowane okna MMIO, np. APIC | R-W, NX, MMIO, zatwierdzona polityka UC | W korzeniu, w którym następuje dostęp do urządzenia; samo przygotowanie mapy nie oznacza dostępu |
+| `FRAMEBUFFER` | Zakres i parametry framebufferu z protokołu | R-W, NX, MMIO/UC lub zatwierdzona klasa | Tylko jeśli ścieżka przejścia lub diagnostyka rzeczywiście z niego korzysta |
+| `UEFI.RUNTIME.*` | Wyłącznie usługi runtime, jeśli VGK zdecyduje się z nich korzystać | Zależne od jawnego kontraktu UEFI | Nie zakładać, że wszystkie usługi UEFI są potrzebne ani że boot services pozostają dostępne |
+| `DIAG.SERIAL.*` | Kod i dane wyjścia diagnostycznego, jeśli są używane w ścieżce awaryjnej | R-X dla kodu; właściwe prawa danych/MMIO | W obu tylko wtedy, gdy raportowanie ma działać podczas i po przejściu |
+
+Tabela nie oznacza, że każdy opcjonalny obiekt, taki jak framebuffer lub ACPI, musi być mapowany zawsze. Wymaganie wynika z zależności konkretnej ścieżki wykonania. Manifest musi oznaczyć obiekt opcjonalny jako niewymagany tylko wtedy, gdy udokumentowano, że dana ścieżka nie może go użyć.
+
+### 29.5. Macierz dwóch korzeni
+
+Walidator ma rozpatrywać dwa odrębne korzenie:
+
+- **OLD** — korzeń rzeczywiście aktywny przed przełączeniem. Może pochodzić ze środowiska firmware lub wcześniejszego etapu VGK. Jego rzeczywista zawartość nie jest znana tylko dlatego, że procesor wykonuje kod.
+- **NEW** — korzeń docelowy zbudowany przez VGK, który ma zostać zweryfikowany przed ewentualną aktywacją.
+
+Dla każdego obiektu manifest określa wymaganie niezależnie:
+
+| Wymaganie | OLD | NEW | Reguła |
+|---|---|---|---|
+| Obiekt używany przed zapisem CR3 | Wymagany | Nie zawsze | OLD musi mapować go przez cały czas użycia |
+| Kod/stos stubu przejścia | Wymagany | Wymagany | Ten sam VA i zgodne prawa w obu korzeniach |
+| Dane odczytywane po zapisie CR3 | Wymagany, jeśli odczyt zaczyna się przed zmianą | Wymagany | Żadna instrukcja po zmianie nie może odwołać się do nieobecnego obiektu |
+| Aktywna IDT/TSS/IST | Wymagany, jeśli wyjątek może wystąpić przed zmianą | Wymagany, jeśli wyjątek może wystąpić po zmianie | Należy uwzględnić NMI i #MC; samo wyłączenie przerwań maskowalnych nie wystarcza |
+| Obiekt używany wyłącznie po przejściu | Nie zawsze | Wymagany | OLD może go nie zawierać |
+| Obiekt nieużywany w danej konfiguracji | Nie | Nie | Wyłączenie musi być udowodnione konfiguracją i grafem zależności |
+
+Weryfikator nie może automatycznie uznać OLD za zweryfikowany. Jeżeli nie ma bezpiecznego, wiarygodnego źródła umożliwiającego odczyt aktywnych tablic firmware, wynik dla OLD pozostaje NIEZWERYFIKOWANY. Zrzut stanu CR3 lub sam odczyt rejestrów kontrolnych nie dowodzi kompletności mapowań.
+
+Test modelowy może używać sztucznego korzenia OLD, lecz musi oznaczyć go jako `MODEL`, a nie `FIRMWARE`. Wyniku testu modelowego nie wolno przedstawiać jako pomiaru rzeczywistego komputera.
+
+### 29.6. Zasady ciągłości i praw
+
+Dla każdego obiektu należy określić, czy wymaga:
+- ciągłości logicznego zakresu VA;
+- ciągłości zakresu PA;
+- zgodności VA→PA w obu korzeniach;
+- identycznych praw w obu korzeniach;
+- jedynie dostępności wszystkich stron, bez ciągłości PA.
+
+Minimalne reguły bezpieczeństwa:
+
+1. Kod wykonywany bezpośrednio po zapisie CR3 musi mieć mapowanie wykonywalne pod adresem, z którego procesor kontynuuje wykonanie.
+2. Stos musi być mapowany jako RW+NX w całym zakresie, którego może dotknąć aktywna ścieżka; jego VA i położenie wskaźnika stosu muszą pozostać poprawne.
+3. Dane, deskryptory i struktury wyjątków muszą być dostępne w momencie ich użycia, z prawami zgodnymi z ich rolą.
+4. Strony kodu nie mogą być zapisywalne; strony danych i stosów nie mogą być wykonywalne. W+X jest niedozwolone również wtedy, gdy wynika z aliasów.
+5. Obiekty wymagające identycznego VA w obu korzeniach muszą wskazywać oczekiwany PA w obu, a nie tylko mieć podobny zakres liczbowy.
+6. Wpisy nadrzędne tablic mogą ograniczać prawa liścia. Weryfikator musi oceniać prawa efektywne całej ścieżki, nie tylko flagę końcowego wpisu.
+7. Zakresy muszą być sprawdzone pod kątem przepełnienia, kanoniczności, MAXPHYADDR, wyrównania, nakładania i niezamierzonych aliasów.
+8. Stos IST musi obejmować wszystkie strony, których może użyć procesor i procedura obsługi; końcówki stosu i ewentualne strony ochronne wymagają osobnego kontraktu.
+9. Współdzielenie fizycznych stron między obiektami jest dozwolone wyłącznie wtedy, gdy manifest jawnie opisuje wspólny obiekt i prawa nie są sprzeczne.
+10. Obiekty MMIO i framebuffer wymagają osobnej klasyfikacji oraz zgodnej polityki cache. Nie wolno traktować ich jak zwykłego RAM.
+
+### 29.7. Zależności i kolejność kontroli
+
+Kompletność obiektów nie może być oceniana przez samodzielne sprawdzenie listy nazw. Wymagany jest graf zależności:
+
+- punkt wejścia → kod wykonywany → dane i stałe używane przez kod;
+- kod przejścia → stos przejścia → deskryptor nowego korzenia;
+- aktywna IDT → tablica IDT → bramki → stuby → procedury → dane i stosy;
+- TSS → deskryptor TSS w GDT → obiekty IST → zakresy stosów;
+- diagnostyka awaryjna → kod raportowania → dane → urządzenie/port, jeśli jest używany;
+- builder → pula tablic → dane wejściowe buildera → protokół i mapa pamięci.
+
+Walidator powinien wykonać kontrole w kolejności:
+1. walidacja wersji manifestu i kompletności pól;
+2. sprawdzenie unikalności identyfikatorów oraz poprawności źródeł;
+3. sprawdzenie arytmetyki zakresów i liczby stron;
+4. sprawdzenie kolizji, nakładania i aliasów;
+5. rozwinięcie zależności kodu, stosów, wyjątków i danych;
+6. weryfikacja mapowań OLD;
+7. weryfikacja mapowań NEW;
+8. porównanie wymagań obu korzeni;
+9. raport końcowy z rozdzieleniem statusu manifestu, każdego korzenia i całości.
+
+Błąd źródła zakresu albo brak strony musi zatrzymać dalszy odczyt zależny od niezweryfikowanego adresu. Nie wolno dereferencjonować wskaźnika tylko dlatego, że jego wartość mieści się w oczekiwanym przedziale liczbowym.
+
+### 29.8. Statusy i brakujące dane
+
+Każdy obiekt i każdy korzeń otrzymują osobny status:
+
+- **PASS** — zakres i wszystkie wymagane strony zostały potwierdzone, translacja i prawa odpowiadają manifestowi, źródło jest wiarygodne;
+- **FAIL** — stwierdzono brak strony, niezgodną translację, naruszenie praw, nakładanie lub inny jednoznaczny błąd;
+- **NIEZWERYFIKOWANY** — brakuje źródła, symboli, danych firmware, konfiguracji CPU, resolvera albo wyniku potrzebnego do rozstrzygnięcia.
+
+Reguły agregacji:
+- FAIL ma pierwszeństwo przed NIEZWERYFIKOWANY;
+- brak danych nie może zostać zamieniony na wartość domyślną, która daje PASS;
+- PASS manifestu nie jest PASS korzenia;
+- PASS NEW nie jest PASS OLD;
+- PASS obu korzeni nie jest jeszcze zgodą na aktywację CR3;
+- wynik testu modelowego nie jest wynikiem z rzeczywistego firmware;
+- brak potwierdzenia NX/NXE, MAXPHYADDR, aktywnego trybu stronicowania lub wymaganych praw oznacza NIEZWERYFIKOWANY albo FAIL, zależnie od tego, czy wykryto sprzeczność.
+
+Raport musi pokazywać liczbę obiektów PASS, FAIL i NIEZWERYFIKOWANY oddzielnie dla manifestu, OLD i NEW. Nie wolno ukrywać braków w podsumowaniu zbiorczym.
+
+### 29.9. Testy pozytywne i negatywne
+
+Przyszły zestaw testów powinien zawierać co najmniej:
+
+**Testy pozytywne**
+1. Pełny manifest z prawidłowymi zakresami i wszystkimi wymaganymi obiektami.
+2. Segmenty ELF R-X, R-O+NX i R-W+NX zgodne z flagami źródłowymi.
+3. Stos jądra i stos przejścia mapowane ciągle pod wymaganym VA.
+4. GDT, IDT, IDTR, TSS i wszystkie używane IST obecne w odpowiednich korzeniach.
+5. Stub wyjątku, jego procedura, dane i stos dostępne w korzeniu, w którym wyjątek może wystąpić.
+6. Obiekt wymagany tylko w NEW poprawnie oznaczony jako niepotrzebny w OLD.
+7. Obiekt wymagany w obu korzeniach wskazuje ten sam PA pod tym samym VA.
+8. Legalne współdzielenie strony opisane jawnie w manifeście.
+9. Opcjonalny framebuffer pominięty w konfiguracji, w której żadna ścieżka go nie używa.
+10. Test modelowy dwóch korzeni z jednoznacznym oznaczeniem MODEL.
+
+**Testy negatywne**
+1. Brak dowolnego obiektu krytycznego: manifest nie może uzyskać PASS.
+2. Brak segmentu, BSS lub zakresu stosu wymaganego przez ścieżkę przejścia.
+3. Nieobecny albo niepełny zakres `VGK_BOOT_INFO` lub mapy pamięci.
+4. Pula tablic stron z błędnym rozmiarem, wyrównaniem, zakresem lub nakładaniem.
+5. Brak jednej strony w środku lub na końcu obiektu.
+6. Zmiana VA→PA między OLD i NEW dla obiektu wymagającego identycznego mapowania.
+7. Kod bez prawa wykonania albo dane/stos z prawem wykonania.
+8. W+X wprost lub przez alias.
+9. Brak GDT/IDT/TSS/IST lub stubu dla aktywnej ścieżki wyjątku.
+10. Stos nie obejmuje pełnego obszaru używanego przez procedurę.
+11. Brak danych o rzeczywistym OLD: wynik OLD pozostaje NIEZWERYFIKOWANY, nie PASS.
+12. Manifest wskazuje firmware, ale dane pochodzą wyłącznie z modelowego korzenia.
+13. Duplikat identyfikatora, konflikt zakresów lub nieznane źródło.
+14. Przepełnienie obliczenia końca zakresu albo liczby stron.
+15. Nieprawidłowa klasyfikacja RAM/MMIO lub sprzeczne atrybuty cache.
+16. Błąd resolvera: czytnik zatrzymuje dereferencję.
+17. Brak danych CPU wymaganych do oceny praw: wynik nie może być PASS.
+18. Raport końcowy próbuje oznaczyć PASS mimo któregokolwiek braku lub błędu.
+
+Testy muszą oddzielnie sprawdzać walidator manifestu, niezależny czytnik strukturalny, translację i prawa efektywne, porównanie korzeni oraz agregację raportu. Żaden test jednostkowy nie może samodzielnie deklarować, że rzeczywisty procesor przeszedł na nowy CR3.
+
+### 29.10. Kryteria akceptacji przed implementacją
+
+Projekt można uznać za gotowy do osobnego przeglądu implementacyjnego dopiero wtedy, gdy:
+- wszystkie obiekty krytyczne dla konkretnej ścieżki mają wpisy manifestu;
+- każdy zakres ma wiarygodne źródło i jednoznaczne VA/PA;
+- zależności kodu, stosu, deskryptorów i wyjątków są jawne;
+- wymagania OLD i NEW są określone osobno;
+- modelowy OLD jest odróżniony od rzeczywistego firmware;
+- ciągłość i prawa są zdefiniowane dla każdego obiektu;
+- nie ma niejawnych założeń o czasie życia buforów UEFI;
+- testy pozytywne i negatywne obejmują braki, konflikty i dane nieznane;
+- statusy PASS/FAIL/NIEZWERYFIKOWANY są wyliczane bez maskowania braków;
+- manifest, czytnik, porównanie korzeni i aktywacja CR3 pozostają odrębnymi etapami.
+
+Nawet spełnienie tych kryteriów nie oznacza, że aktywacja jest dozwolona. Wymaga ona osobnego projektu kodu przejścia, bramki CPU, procedury obsługi wyjątków, polityki TLB/PCID/PGE i testów na właściwym poziomie.
+
+### 29.11. Kontrola zgodności dokumentacyjnej
+
+Rozdział rozszerza dokumentację audytu i nie zmienia kodu, ABI, protokołu startowego ani zachowania jądra. Nie zmienia wymagań Głównych założeń systemowych i nie ustanawia nowych uprawnień do aktywacji CR3.
+
+**Punkty merytorycznie powiązane:** roboczo bezpieczeństwo pamięci, integralność danych startowych, walidacja zakresów i uprawnień, bezpieczne przejście, ochrona przed niekompletnymi danymi oraz kontrola przed uruchomieniem. Numery aneksu rekonstrukcyjnego 1–59 nie są przedstawiane jako potwierdzone oryginalne numery punktów nadrzędnych.
+
+**Punkty niezmieniane:** rozdział nie zmienia potwierdzonych zakresów punktów 60, 61 i 65 ani pozostałych wymagań dokumentu głównego. Nie deklaruje pełnej zgodności całej implementacji VGK z dokumentem nadrzędnym.
+
+**Wynik:** w zakresie tej zmiany dokumentacyjnej nie stwierdzono konfliktu z zasadą nieaktywnego CR3 i rozdzielenia przygotowania od uruchomienia. Rzeczywista kompletność mapowań obu korzeni pozostaje NIEZWERYFIKOWANA do czasu wykonania odrębnego, wiarygodnego pomiaru.
+
+**Status prac:** specyfikacja dokumentacyjna. Nie dodano API, kodu ani testów. Nie uruchamiano kompilacji, testów, CI, QEMU ani prób na fizycznym sprzęcie. CR3 pozostaje nieaktywowany.
