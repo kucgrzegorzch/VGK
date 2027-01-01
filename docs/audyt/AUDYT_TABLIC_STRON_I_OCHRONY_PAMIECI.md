@@ -744,3 +744,133 @@ Cel `native-kernel-test` w Makefile uruchamia również test GDT, IST i IDTR ora
 **Zalecany następny etap:** opracować specyfikację testu inwentarza dwóch korzeni bez wykonywania przełączenia: jawna lista obiektów, adresów i długości, wymagane prawa, kontrola każdej strony w obu korzeniach oraz testy negatywne usunięcia mapowania lub zmiany praw. Dopiero po zatwierdzeniu tej specyfikacji można osobno zaprojektować test wykonawczy CR3.
 
 **Zakres i ograniczenia tej aktualizacji:** wyłącznie dokumentacyjny audyt statyczny plików źródłowych, testów, Makefile i workflow. Nie zmieniano kodu, nie uruchamiano kompilacji, testów, CI ani QEMU/sprzętu. Nie scalono PR; `main` pozostaje nietknięty.
+
+
+## 25. Specyfikacja testu kompletności inwentarza w dwóch korzeniach — bez aktywacji CR3
+
+### 25.1. Cel i granica
+
+Celem przyszłego testu jest wykazanie, że każdy obiekt potrzebny podczas przejścia istnieje w wymaganym zakresie i ma odpowiednie mapowanie zarówno w korzeniu dotychczasowym, jak i w przygotowanym korzeniu VGK. Test ma działać jako test offline na strukturach tablic przekazanych przez test harness; nie zapisuje CR3, nie zmienia CR0/CR4/EFER, nie wykonuje LGDT/LTR/LIDT i nie aktywuje przerwań.
+
+Test nie może symulować sukcesu przez samo sprawdzenie, że funkcja budująca zakresy zwróciła VGK_PAGING_RANGES_OK. Musi odczytać rzeczywiste wpisy tablic obu korzeni i przejść je dla każdej strony wymaganego obiektu.
+
+### 25.2. Jawny manifest obiektów
+
+Test powinien otrzymać jawny manifest obiektów, a nie odtwarzać go z niejawnych założeń. Każdy wpis manifestu zawiera co najmniej:
+- stabilną nazwę obiektu;
+- początek adresu wirtualnego;
+- początek adresu fizycznego;
+- długość w bajtach;
+- wymagane uprawnienia: odczyt, zapis, wykonanie;
+- klasę obiektu (kod, dane, stos, struktura deskryptorów, tablice stron, dane startowe, MMIO);
+- informację, czy obiekt musi być mapowany w obu korzeniach.
+
+Manifest ma obejmować co najmniej:
+1. instrukcje i dane stubu przejścia;
+2. stos używany w chwili przejścia oraz docelowy stos, jeżeli przejście je rozdziela;
+3. segmenty ELF i wymagane dane globalne, w tym BSS;
+4. VGK_BOOT_INFO i znormalizowaną mapę pamięci;
+5. pulę tablic stron oraz strony zawierające aktywny i docelowy korzeń;
+6. GDT, obiekt TSS i IDT;
+7. IDTR oraz inne deskryptory lub dane odczytywane przez stub;
+8. wszystkie stosy IST1–IST4;
+9. stuby i procedury obsługi wyjątków używane w czasie przejścia;
+10. dane pomocnicze, stałe i obszary, do których odwołuje się kod przejścia;
+11. dodatkowe obiekty architektury, jeżeli późniejszy projekt stubu będzie ich wymagał.
+
+Adresy, długości i prawa muszą pochodzić z rzeczywistych symboli ELF, struktur startowych albo jawnego deskryptora aktywacji. Test nie może wpisywać na stałe adresów zależnych od konkretnego linkowania.
+
+### 25.3. Walidacja manifestu przed przejściem po tablicach
+
+Przed sprawdzeniem wpisów tablic test odrzuca manifest, gdy:
+- nazwa lub wymagany wskaźnik jest pusty;
+- długość wynosi zero;
+- dodanie długości do adresu przepełnia typ;
+- początek lub koniec zakresu nie jest kanoniczny dla obsługiwanego trybu czteropoziomowego;
+- zakres nie mieści się w obsługiwanej szerokości adresu fizycznego;
+- wymagane prawa zawierają jednocześnie zapis i wykonanie;
+- występują sprzeczne opisy tego samego zakresu;
+- obiekt wymagany do przejścia nie został oznaczony jako wymagany w obu korzeniach.
+
+Test powinien normalizować sprawdzanie do stron 4 KiB: początek zaokrąglać w dół, koniec w górę, z uprzednią kontrolą przepełnienia. Nie wolno pominąć pierwszej ani ostatniej strony częściowo zajętej przez obiekt.
+
+### 25.4. Odczyt wpisów i sprawdzenie praw efektywnych
+
+Należy przygotować niezależny, testowy czytnik tablic czteropoziomowych. Nie powinien korzystać z prywatnych funkcji statycznych modułu buildera ani zakładać, że sam fakt utworzenia mapowania oznacza jego poprawność.
+
+Dla każdej strony obiektu czytnik:
+1. rozpoczyna od fizycznego adresu korzenia wskazanego przez badany zestaw;
+2. przechodzi wpisy PML4, PDPT, PD i PT;
+3. sprawdza obecność każdego wymaganego wpisu;
+4. odrzuca wpisy z niedozwolonymi bitami zarezerwowanymi, nieprawidłowym adresem tabeli lub nieobsługiwanym dużym liściem;
+5. wylicza fizyczny adres strony wynikowej i porównuje go z oczekiwanym adresem fizycznym;
+6. oblicza prawa efektywne z uwzględnieniem wszystkich poziomów: R/W jest ograniczane przez wpisy pośrednie, a NX wynika z odpowiednich bitów na całej ścieżce;
+7. porównuje efektywne prawa z manifestem, nie tylko prawa wpisu liściowego;
+8. potwierdza, że wszystkie strony całego zakresu są obecne i ciągłe tam, gdzie manifest wymaga ciągłości.
+
+Dla obecnego buildera czteropoziomowego należy jawnie testować wpisy liściowe 4 KiB; duże strony powinny być odrzucane, dopóki VGK nie wprowadzi ich osobnego, przetestowanego kontraktu. Czytnik musi być odporny na cykle, odwołania do stron spoza przekazanego obszaru tablic oraz nieprawidłowe indeksy.
+
+### 25.5. Porównanie dwóch korzeni
+
+Dla każdego obiektu oznaczonego jako wymagany w obu korzeniach test sprawdza niezależnie:
+- mapowanie w korzeniu dotychczasowym;
+- mapowanie w korzeniu VGK;
+- ten sam wymagany adres wirtualny;
+- oczekiwany adres fizyczny dla każdej strony;
+- zgodność efektywnych praw z manifestem.
+
+Wyniki należy raportować oddzielnie dla każdego korzenia. Równość samych wartości CR3 lub podobieństwo struktur nie jest kryterium poprawności. Korzenie mogą mieć różną organizację tabel, o ile zapewniają wymagane mapowanie i prawa.
+
+Jeżeli obecny korzeń firmware nie jest dostępny jako bezpieczny, stabilny obiekt do odczytu w środowisku testowym, test nie może udawać, że go sprawdził. W takim przypadku test offline powinien używać jawnie zbudowanego modelu korzenia dotychczasowego, a raport musi oznaczyć go jako model, nie pomiar rzeczywistych tablic firmware.
+
+### 25.6. Testy negatywne obowiązkowe
+
+Dla każdego krytycznego rodzaju obiektu należy wykonać mutację kopii testowych tablic i oczekiwać jednoznacznego odrzucenia:
+- brak mapowania pierwszej, środkowej lub ostatniej strony;
+- wskazanie innej strony fizycznej;
+- usunięcie bitu Present;
+- odebranie zapisu obiektowi wymagającemu RW;
+- nadanie zapisu obiektowi wymagającemu RO;
+- usunięcie NX obiektowi wymagającemu NX;
+- próba W+X;
+- nieprawidłowy wpis pośredni lub adres tabeli poza pulą;
+- nieobsługiwany wpis dużej strony;
+- niekanoniczny zakres i przepełnienie końca;
+- konflikt mapowania aliasu fizycznego;
+- pominięcie obiektu w manifeście;
+- niezgodność adresu wirtualnego lub fizycznego między opisem obiektu i mapą.
+
+Testy mutacyjne muszą pracować na kopiach struktur. Nie mogą modyfikować aktualnie używanych tablic firmware ani aktywnego korzenia procesora.
+
+### 25.7. Wynik i raport
+
+Dla każdego obiektu raport zawiera nazwę, zakres, wymagane prawa, wynik dla korzenia dotychczasowego i wynik dla korzenia VGK. Błąd powinien wskazywać konkretną stronę, poziom tablicy i przyczynę: brak wpisu, niezgodny adres fizyczny, niezgodne prawa, wpis zarezerwowany lub zakres poza pulą.
+
+Wynik całego testu jest pozytywny wyłącznie wtedy, gdy wszystkie obiekty wymagane w obu korzeniach przejdą kontrolę. Brak danych o którymkolwiek korzeniu daje wynik NIEZWERYFIKOWANY, a nie PASS.
+
+### 25.8. Rozdzielenie etapów walidacji
+
+Test należy wprowadzać etapami:
+1. **Test manifestu:** walidacja zakresów i praw bez tablic.
+2. **Test czytnika:** sprawdzanie pojedynczego, kontrolowanego korzenia z mapowaniami pozytywnymi i negatywnymi.
+3. **Test dwóch korzeni modelowych:** porównanie manifestu z dwoma niezależnymi zestawami tablic testowych.
+4. **Integracja z rzeczywistym builderem:** utworzenie korzenia VGK i sprawdzenie każdego obiektu z rzeczywistego ELF.
+5. **Integracja z rzeczywistym źródłem korzenia dotychczasowego:** tylko wtedy, gdy sposób bezpiecznego odczytu i czas życia tych tablic zostaną osobno określone.
+6. **Test wykonawczy CR3:** odrębny projekt, odrębna zgoda, kontrolowane obrazy QEMU/OVMF i testy na sprzęcie; nie jest częścią niniejszej specyfikacji.
+
+### 25.9. Kryteria akceptacji specyfikacji
+
+Specyfikację można uznać za gotową do implementacji testów, gdy:
+- manifest obejmuje wszystkie odwołania stubu i wszystkie obiekty wymagane w chwili przejścia;
+- adresy i długości pochodzą z rzeczywistych danych builda, a nie z ręcznie wpisanych stałych;
+- czytnik weryfikuje pełną ścieżkę wpisów i efektywne prawa;
+- oba korzenie są sprawdzane niezależnie;
+- wszystkie wymienione testy negatywne wykrywają uszkodzenia;
+- raport odróżnia PASS, FAIL i NIEZWERYFIKOWANY;
+- żaden test nie zapisuje CR3 ani nie zmienia stanu procesora.
+
+**Status:** jest to projekt kontraktu testowego, nie zaimplementowany test. Nie zmieniono kodu ani testów, nie uruchamiano kompilacji, CI, QEMU ani prób sprzętowych. Nie daje on zgody na aktywację CR3.
+
+### 25.10. Kontrola zgodności dokumentacyjnej
+
+Zmiana rozwija wyłącznie dokumentację audytu. Nie zmienia wymagań nadrzędnych, nie usuwa ograniczenia nieaktywnego CR3 i nie nadaje testom statusu wykonanych. Zachowuje rozdział między przygotowaniem, walidacją statyczną, testem offline i przyszłym testem wykonawczym. Kontrola jest dokumentacyjna; nie stanowi deklaracji pełnej zgodności implementacji VGK z całym dokumentem głównym.
