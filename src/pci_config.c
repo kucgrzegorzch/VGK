@@ -40,7 +40,7 @@ VGK_PCI_CONFIG_RESULT vgk_pci_config_mech1_read32(
 
     /*
      * CF8 selects the target and CFC reads its data. Keep the pair inside
-     * one caller-provided critical section so another local execution path
+     * one caller-provided transaction guard so another local execution path
      * cannot replace the selector between the two port operations.
      */
     if (io->begin_transaction(io->context, &critical_state) != 0)
