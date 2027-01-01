@@ -544,3 +544,74 @@ Dokument `docs/architecture/paging-activation-contract.md` wymienia te warunki j
 5. Obecne testy nie dają podstaw do uznania aktywacji CR3 za gotową. Zgodnie z kontraktem aktywacji przygotowane tablice muszą pozostać nieaktywne.
 
 **Zalecany następny etap:** przeprowadzić audyt dokładnego zestawu danych i instrukcji używanych przez przyszły stub przełączenia CR3. Należy określić, które adresy muszą być mapowane równocześnie przez stary i nowy korzeń oraz jak testy będą dowodziły tej ciągłości. Dopiero po takim projekcie można przygotować osobny zakres testów integracyjnych; nie należy jeszcze wdrażać aktywacji.
+
+
+## 22. Audyt rzeczywistej ścieżki przejścia i przyszłego stubu CR3
+
+### 22.1. Czy istnieje już stub aktywacji CR3?
+
+W przejrzanych źródłach nie znaleziono implementacji stubu, który ładowałby nowy korzeń do CR3. Nie znaleziono też funkcji aktywującej przygotowane tablice ani kompletnego deskryptora aktywacji przekazywanego do takiej funkcji. Dokument `docs/architecture/paging-activation-contract.md` pozostaje specyfikacją projektową i wprost zabrania traktowania przygotowanych tablic jako aktywnych.
+
+Wyszukiwanie symboli i wzorców związanych z `vgk_paging_activate`, deskryptorem aktywacji oraz zapisem CR3 nie zwróciło implementacji w repozytorium. To jest zgodne z analizowanymi plikami, ale samo wyszukiwanie tekstowe nie jest dowodem formalnym nieistnienia każdej możliwej instrukcji zapisu CR3 w całym repozytorium.
+
+### 22.2. Co wykonuje obecny kod
+
+`src/paging_state.c` odczytuje CR0, CR3, CR4 i EFER oraz odpowiednie możliwości CPU. Funkcja `vgk_paging_state_capture()` wykonuje odczyty rejestrów i CPUID; nie zapisuje rejestrów sterujących i nie unieważnia TLB. `vgk_paging_state_decode()` dekoduje stan i sprawdza m.in. aktywny tryb long mode, PAE, obsługę PCID/LA57 oraz poprawność pól CR3.
+
+`vgk_paging_state_allows_four_level_builder()` dopuszcza budowniczego czteropoziomowego tylko wtedy, gdy stronicowanie jest aktywne, LA57 jest wyłączone, a NX jest obsługiwane i włączone. Nie jest to kontrola gotowości do przełączenia CR3: nie sprawdza ciągłości mapowań przejścia, stosu ani tablic deskryptorów.
+
+W `src/kernel_native.c` przygotowywane są obiekty GDT, IDT, IDTR i TSS w BSS. Komentarze oraz ścieżka kodu wskazują, że nie są jeszcze ładowane przez LGDT/LIDT/LTR. Odczyt stanu firmware jest diagnostyczny. Zatem istnienie tych struktur w pamięci nie oznacza, że są aktywnymi strukturami obsługi wyjątków VGK.
+
+### 22.3. Obecne wejście jądra i stos
+
+`boot/uefi/uefi_kernel_entry.S` jest mostem przekazującym sterowanie z ładowacza UEFI. Przyjmuje adres wejścia jądra w RCX i adres `VGK_BOOT_INFO` w RDX, przenosi je odpowiednio do RAX i RDI, czyści RBP i wykonuje skok. Nie zapisuje CR3 i nie ustanawia nowej mapy stron.
+
+`boot/entry_native.S` na wejściu jądra wyłącza maskowalne przerwania, czyści kierunek operacji łańcuchowych, ustawia RSP na `vgk_boot_stack_top`, wyrównuje stos i wywołuje `vgk_kernel_main`. Stos ma 16 KiB i jest zarezerwowany w BSS obrazu jądra.
+
+To rozdziela stos ładowacza UEFI od stosu jądra. Nie rozwiązuje jednak jeszcze problemu przyszłego przełączenia CR3: trzeba ustalić dokładne miejsce takiego przełączenia względem ustanowienia stosu jądra i udowodnić, że kod, bieżący stos oraz wszystkie dane używane od instrukcji zapisu CR3 są mapowane w obu korzeniach.
+
+### 22.4. Elementy, które przyszły stub musi zachować
+
+Na podstawie kontraktu aktywacji i obecnego przepływu sterowania minimalny zestaw obejmuje:
+
+1. **Kod przejścia:** instrukcję zapisującą CR3, instrukcje bezpośrednio po niej i cały kod stubu muszą być wykonywalne pod tym samym adresem w starym i nowym korzeniu.
+2. **Stos:** cały zakres bieżącego stosu, który może zostać odczytany lub zapisany podczas przejścia. Jeżeli stub zmieni stos, także cały stos docelowy musi być dostępny przed użyciem.
+3. **Dane i argumenty:** deskryptor aktywacji, nowa wartość CR3, wskaźniki i dane odczytywane po zmianie korzenia muszą mieć stabilne adresy i odpowiednie prawa mapowania. Stub nie może polegać na wskaźniku do obiektu, który istnieje tylko w starej mapie.
+4. **Struktury deskryptorów:** aktywne GDT/GDTR, IDT/IDTR, TSS oraz wszystkie zakresy stosów IST muszą być dostępne w obu mapach. Samo przygotowanie nowych struktur VGK w BSS nie dowodzi, że zostały załadowane ani że można je bezpiecznie aktywować.
+5. **Obsługa wyjątków:** ścieżki kodu i stosy dla wyjątków mogących wystąpić w oknie przejścia, w szczególności NMI, machine-check, page fault i double fault, muszą pozostać dostępne. Wyłączenie maskowalnych przerwań przez CLI nie wyłącza NMI ani machine-check.
+6. **Dane pomocnicze:** wszystkie globalne dane, stałe, tablice i obiekty odczytywane przez stub lub jego bezpośrednią ścieżkę muszą być mapowane. Należy wykluczyć niejawne odwołania generowane przez kompilator, w tym dostęp do danych globalnych lub stosu przez kod pomocniczy.
+
+Wymóg „mapowane w obu korzeniach” dotyczy adresów wirtualnych używanych w krytycznym oknie. Dla każdej pozycji trzeba osobno określić fizyczny obiekt, zakres stron, prawa R/W/X i ewentualne wymagania cache.
+
+### 22.5. Co jest już egzekwowane, a co pozostaje projektem
+
+**Potwierdzone w kodzie:**
+- odczyt i dekodowanie bieżącego stanu CR0/CR3/CR4/EFER oraz cech CPU;
+- blokowanie czteropoziomowego buildera przy aktywnym LA57 lub braku aktywnego NXE;
+- przygotowanie własnego stosu jądra w punkcie wejścia;
+- przygotowanie obiektów GDT/IDT/IDTR/TSS, bez ich aktywowania w analizowanej ścieżce.
+
+**Opisane w kontrakcie, ale nieegzekwowane przez obecny stub:**
+- niezmienny i zweryfikowany deskryptor aktywacji;
+- ciągłość mapowania kodu, stosu, danych i struktur deskryptorów;
+- poprawne zbudowanie wartości CR3 z uwzględnieniem PCID;
+- polityka unieważniania TLB, w tym wpisów globalnych przy PGE;
+- kontrolowane zachowanie dla NMI, machine-check i wyjątków;
+- rzeczywisty zapis CR3 i weryfikacja dalszego wykonania.
+
+**Brakujący dowód:**
+- test integracyjny wykonujący rzeczywiste przejście na nowy korzeń;
+- sprawdzenie pełnego zestawu obiektów używanych w krytycznym oknie;
+- testy kontrolowanego wystąpienia wyjątków i sprawdzenie polityki TLB po zmianie korzenia.
+
+### 22.6. Wnioski i bezpieczna granica
+
+1. Obecny kod przechwytuje stan stronicowania, przygotowuje struktury i buduje nieaktywne tablice; nie wykazano implementacji stubu aktywującego nowy CR3.
+2. Most UEFI i natywny punkt wejścia jądra nie są stubem przełączenia CR3. Ich zadaniem jest przekazanie sterowania i ustanowienie stosu jądra.
+3. Struktury GDT/IDT/TSS istnieją jako przygotowane obiekty, lecz w badanej ścieżce nie są jeszcze aktywowane.
+4. Przyszły projekt musi ustalić konkretny punkt przełączenia oraz spis wszystkich adresów i zakresów, które muszą być równocześnie dostępne pod starą i nową mapą.
+5. Nie ma podstaw do wdrażania zapisu CR3. Należy zachować obecny stan: nowe tablice pozostają nieaktywne.
+
+Nie zmieniano kodu i nie uruchamiano kompilacji, testów, CI ani QEMU/sprzętu. Jest to audyt statyczny badanych źródeł i kontraktu, a nie dowód wykonawczy.
+
+**Zalecany następny etap:** przygotować tabelę inwentarza obiektów przejścia — symbol, zakres, źródło adresu, prawa wymagane oraz sposób weryfikacji obecności w obu mapach. Dopiero po jej zatwierdzeniu można zaprojektować osobny test integracyjny i stub; nie należy jeszcze aktywować CR3.
