@@ -87,8 +87,10 @@ VGK_PCI_SCAN_RESULT vgk_pci_scan_bus_mech1(
         if (status > 0)
             continue;
 
-        if (found == capacity)
+        if (found == capacity) {
+            *count = found;
             return VGK_PCI_SCAN_CAPACITY;
+        }
         out[found++] = record;
 
         if ((record.header_type & VGK_PCI_MULTIFUNCTION) == 0U)
