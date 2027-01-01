@@ -2929,3 +2929,148 @@ Rozdział opisuje stan przygotowania struktur przerwań i mapowań APIC. Nie akt
 VGK ma już istotne elementy fundamentu: deskryptory IDT, przygotowanie IDTR, procedury awaryjne, GDT/TSS/IST, wykrywanie stanu APIC oraz bezpieczne planowanie mapowań MMIO. Nie ma jednak potwierdzonej aktywacji IDT, pełnej inicjalizacji Local APIC/IOAPIC, dyspozytora IRQ ani obsługi EOI.
 
 Najbliższy etap implementacyjny powinien zacząć się od kontrolowanej aktywacji IDT i bezpiecznej obsługi wyjątków, a nie od natychmiastowego włączania wszystkich przerwań sprzętowych. Następnie należy wdrożyć APIC/IOAPIC i dopiero potem uruchamiać źródła IRQ. Nie zmieniono kodu, protokołu, ABI ani testów.
+
+
+## 39. Źródła czasu, przerwania zegarowe i podstawa planisty zadań
+
+### 39.1. Zakres kontroli
+
+Sprawdzono aktualny spis plików repozytorium oraz:
+- `include/vgk_cpu_features.h`, `src/cpu_features.c`;
+- `src/kernel_native.c`;
+- `src/interrupts.c`, `include/vgk_interrupts.h`;
+- `src/exception.c`, `include/vgk_exception.h`;
+- `src/apic_mapping.c`, `include/vgk_apic_mapping.h`;
+- `boot/entry_native.S`, `boot/exception_stubs.S`;
+- `Makefile`;
+- istniejące testy CPU, IDT, wyjątków, APIC i mapowania pamięci.
+
+W repozytorium nie znaleziono osobnych modułów zegara, licznika czasu, PIT, HPET, TSC ani planisty. Nie uruchamiano testów ani kompilacji.
+
+### 39.2. Wykrywanie możliwości procesora a pomiar czasu
+
+`VGK_CPU_FEATURES` opisuje m.in. fizyczną szerokość adresu, NX, PAT, Local APIC, x2APIC i wybrane rozszerzenia instrukcji wektorowych.
+
+`src/cpu_features.c` wykonuje CPUID, odczytuje PAT i IA32_APIC_BASE w celu sprawdzenia właściwości pamięci oraz kontrolera APIC. Nie znaleziono odczytu TSC przez `RDTSC` lub `RDTSCP`, odczytu MSR IA32_TSC_ADJUST ani IA32_TSC_DEADLINE, ani dekodowania właściwości invariant TSC.
+
+Nie ma więc potwierdzonego pomiaru liczby cykli, częstotliwości TSC, kalibracji ani monotonicznego zegara jądra. Informacja o rodzinie i modelu procesora jest diagnostyczna i nie może zastępować pomiaru częstotliwości konkretnego procesora.
+
+### 39.3. Brak sterowników źródeł czasu
+
+W spisie `src/`, `include/`, `boot/` i `tests/` nie znaleziono implementacji:
+- PIT 8253/8254;
+- HPET;
+- zegara RTC/CMOS;
+- zegara opisanego przez ACPI PM Timer;
+- TSC jako źródła czasu;
+- lokalnego zegara APIC;
+- zegara deadline x2APIC;
+- wspólnego interfejsu źródła czasu ani kalibratora.
+
+W repozytorium istnieje parser MADT i plan mapowania zakresów APIC, lecz nie ma jeszcze sterownika programującego rejestry Local APIC/IOAPIC. Samo rozpoznanie APIC nie daje VGK działającego zegara okresowego.
+
+Nie należy zakładać, że wszystkie komputery mają HPET, że TSC ma stałą częstotliwość lub że częstotliwość TSC jest identyczna między rdzeniami. Wybór źródła czasu musi wynikać z wykrytych właściwości i pomiarów, a nie z nazwy procesora lub stałej wpisanej w kodzie.
+
+### 39.4. Obecny stan wykonywania jądra
+
+`vgk_kernel_main` inicjalizuje diagnostykę, sprawdza protokół startowy, przygotowuje struktury GDT/TSS/IDT/IDTR, rozpoznaje możliwości CPU, inicjalizuje wczesny menedżer pamięci i buduje nieaktywne tablice stron.
+
+W zwykłej ścieżce jądra tablice GDT/TSS/IDT są przygotowywane, ale instrukcje `LGDT`, `LTR` i `LIDT` nie są wykonywane. Występują w odizolowanych ścieżkach testowych QEMU #PF/#DF, gdzie są potrzebne do kontrolowanego wywołania wyjątków. To doprecyzowanie rozdziela produkcyjny przepływ diagnostyczny od specjalnych obrazów testowych.
+
+Po zakończeniu diagnostyki zwykła ścieżka przechodzi do pętli `CLI; HLT`. Jest to zatrzymanie procesora z wyłączonymi maskowalnymi przerwaniami, a nie mechanizm oczekiwania na tyknięcie zegara ani planista. W kodzie nie znaleziono `STI` w zwykłej ścieżce uruchomienia.
+
+### 39.5. Brak planisty i przełączania kontekstu
+
+Nie znaleziono:
+- struktury zadania/procesu z zapisanym stanem wykonania;
+- kolejki zadań ani polityki wyboru następnego zadania;
+- stosu jądra przypisanego do każdego zadania;
+- mechanizmu tworzenia i kończenia zadań;
+- zapisu i odtwarzania kontekstu rejestrów;
+- przełączenia stosu i kontekstu z poziomu planisty;
+- blokowania, wybudzania ani kolejek oczekujących;
+- zegara systemowego i liczników kwantów czasu;
+- synchronizacji planisty z obsługą przerwań;
+- obsługi SMP i osobnego stanu planisty na każdym procesorze.
+
+Nie ma zatem podstaw, aby deklarować wielozadaniowość z wywłaszczeniem. Samo istnienie stosów IST i tablicy IDT nie tworzy mechanizmu przełączania zadań.
+
+### 39.6. Wymagany kontrakt czasu
+
+Przyszły podsystem czasu powinien rozdzielać:
+1. **Źródło czasu** — sprzętowy licznik monotoniczny, z udokumentowanym zakresem, częstotliwością, rozdzielczością i zachowaniem przy zmianie stanu energetycznego.
+2. **Konwersję jednostek** — kontrolowane przeliczanie ticków na nanosekundy lub inną jednostkę wewnętrzną, bez przepełnień i utraty monotoniczności.
+3. **Zegar systemowy** — wspólny, monotoniczny czas jądra, niezależny od korekt zegara ściennego.
+4. **Zegar ścienny** — osobny interfejs do daty i czasu kalendarzowego, jeśli zostanie wdrożony.
+5. **Źródło przerwań czasowych** — urządzenie, które może zgłaszać okresowe lub jednorazowe przerwania.
+6. **Kalibrację** — pomiar częstotliwości względem wiarygodnego źródła odniesienia oraz kontrolę rozbieżności.
+7. **Obsługę wielu procesorów** — jawne reguły synchronizacji liczników, migracji zadań i lokalnych timerów.
+
+Nie wolno utożsamiać źródła czasu z generatorem przerwań. TSC może mierzyć upływ czasu bez generowania IRQ, a timer APIC może generować przerwania bez bycia jedynym źródłem czasu systemowego.
+
+### 39.7. Wymagany kontrakt planisty
+
+Planista powinien powstać dopiero po stabilnym kontrakcie przerwań i czasu. Minimalne elementy:
+- jawna struktura zadania i stanów: gotowe, wykonywane, zablokowane, zakończone;
+- oddzielny stos dla każdego kontekstu wymagającego własnego stosu;
+- bezpieczny format zapisu/odtworzenia rejestrów i flag;
+- kolejki gotowych i oczekujących z określonymi limitami;
+- określona polityka priorytetów i kwantów;
+- zasady blokowania i wybudzania;
+- zakaz wykonywania złożonych operacji planisty w kontekście przerwania, jeśli nie są bezpieczne;
+- rozdzielenie krótkiej górnej połowy obsługi IRQ od odroczonej pracy;
+- kontrola zagnieżdżania przerwań, wyścigów i sekcji krytycznych;
+- osobne wymagania dla BSP i AP, jeśli zostanie włączone SMP.
+
+Pierwsza wersja powinna być jednoznacznie ograniczona do jednego procesora i prostego planisty kooperacyjnego lub wywłaszczającego dopiero po potwierdzeniu stabilnego źródła przerwań. Nie należy jednocześnie wprowadzać SMP, migracji zadań, wielu klas priorytetów i zaawansowanego zarządzania energią.
+
+### 39.8. Zalecana kolejność wdrożenia
+
+1. Ustalić kontrakt monotonicznego czasu i interfejs źródła czasu.
+2. Dodać wykrywanie właściwości TSC, w tym invariant TSC, oraz bezpieczne odczyty licznika.
+3. Dodać co najmniej jedno źródło kalibracji lub alternatywne źródło czasu, z walidacją jego dostępności.
+4. Zmierzyć częstotliwość i stabilność licznika; nie wpisywać stałej częstotliwości procesora.
+5. Dodać testowalny przelicznik ticków, obsługę przepełnień i testy monotoniczności.
+6. Zaimplementować sterownik timera jako oddzielny etap, po bezpiecznej inicjalizacji IDT/APIC/EOI.
+7. Najpierw testować jednorazowe i okresowe przerwania na pojedynczym BSP, przy kontrolowanym maskowaniu źródeł.
+8. Zmierzyć opóźnienie, utratę tyknięć, jitter i zachowanie przy dużym obciążeniu.
+9. Dopiero potem wprowadzić struktury zadań, stosy, zapis/odtworzenie kontekstu i planistę.
+10. SMP i lokalne timery kolejnych CPU pozostawić na oddzielny, późniejszy etap.
+
+### 39.9. Wymagane testy
+
+Testy powinny obejmować:
+- dekodowanie CPUID dla obecności/nieobecności invariant TSC i wymaganych rozszerzeń;
+- brak wykonywania instrukcji opcjonalnych bez wcześniejszego sprawdzenia wsparcia;
+- licznik czasu rosnący monotonicznie;
+- przepełnienie licznika i bezpieczne odejmowanie wartości;
+- konwersję ticków dla skrajnych częstotliwości i wartości;
+- zmianę częstotliwości lub zatrzymanie licznika, jeśli źródło tego nie gwarantuje;
+- rozbieżność liczników między rdzeniami;
+- brak źródła kalibracji i wybór bezpiecznego trybu awaryjnego;
+- poprawność programowania timerów i maskowania przerwań;
+- spurious, zgubione, powtórzone i zagnieżdżone IRQ;
+- poprawność EOI przed dopuszczeniem kolejnego przerwania;
+- przełączenie kontekstu z zachowaniem rejestrów, flag i stosu;
+- blokowanie i wybudzanie zadań, zakończenie zadania i wyczerpanie kolejek;
+- testy wieloprocesorowe dopiero po oddzielnym wdrożeniu SMP.
+
+Testy muszą odróżniać wynik symulowanego źródła czasu od pomiaru rzeczywistego sprzętu. Obecne testy CPU/APIC/IDT nie potwierdzają działania zegara ani planisty, ponieważ takie moduły nie istnieją.
+
+### 39.10. Kontrola zgodności dokumentacyjnej
+
+**Dokumenty odniesienia:** `docs/GLÓWNE_ZAŁOŻENIA_SYSTEMOWE.md` oraz `docs/governance/REJESTR_DOKUMENTOW_NADRZEDNYCH.md`.
+
+Rozdział opisuje stan istniejącego kodu i wymagania przyszłego podsystemu czasu oraz planisty. Nie dodaje sterownika, nie zmienia protokołu startowego, ABI, mapowania pamięci ani zachowania procesora.
+
+**Punkty merytorycznie powiązane:** bezpieczne uruchamianie, kontrolowane przerwania, stabilność jądra, zarządzanie pamięcią i zasobami oraz przyszła wielozadaniowość.
+
+**Numery punktów:** nie przypisuje się numerów z aneksu rekonstrukcyjnego 1–59 jako potwierdzonych numerów oryginalnych. Potwierdzone punkty 60, 61 i 65 nie są zmieniane.
+
+**Wynik:** opisane wymagania nie wprowadzają konfliktu z zasadą fail-closed. Zegar systemowy, przerwania czasowe i planista pozostają niezaimplementowane.
+
+### 39.11. Wniosek
+
+Obecny VGK nie ma jeszcze źródła czasu, zegara monotonicznego, sterownika timera ani planisty zadań. Procesor jest badany pod kątem części możliwości, ale nie są wykrywane i kalibrowane właściwości TSC. Jądro kończy zwykłą ścieżkę diagnostyczną w pętli `CLI; HLT`.
+
+Najbezpieczniejsza droga to najpierw zakończyć kontrakt aktywacji IDT i obsługi IRQ/APIC, następnie wdrożyć źródło czasu i timer, a dopiero później planistę. Nie zmieniono kodu, protokołu, ABI ani testów.
