@@ -1598,3 +1598,190 @@ Rozdział rozszerza dokumentację audytu i nie zmienia kodu, ABI, protokołu sta
 **Wynik:** w zakresie tej zmiany dokumentacyjnej nie stwierdzono konfliktu z zasadą nieaktywnego CR3 i rozdzielenia przygotowania od uruchomienia. Rzeczywista kompletność mapowań obu korzeni pozostaje NIEZWERYFIKOWANA do czasu wykonania odrębnego, wiarygodnego pomiaru.
 
 **Status prac:** specyfikacja dokumentacyjna. Nie dodano API, kodu ani testów. Nie uruchamiano kompilacji, testów, CI, QEMU ani prób na fizycznym sprzęcie. CR3 pozostaje nieaktywowany.
+
+
+## 30. Zamknięcie zależności pamięciowych ścieżek wyjątków i awaryjnego zatrzymania
+
+### 30.1. Cel
+
+Rozdział określa minimalny zestaw kodu, danych, stosów i urządzeń, które muszą pozostać dostępne, gdy procesor dostarcza wyjątek albo gdy jądro przechodzi do awaryjnego zatrzymania. Rozwija rozdziały 23–29: sam wpis w manifeście nie wystarcza, jeśli nie opisuje pełnego łańcucha wykonania od bramki IDT do ostatniej instrukcji procedury awaryjnej.
+
+Kontrola obejmuje:
+- zwykłą ścieżkę VGK, w której własne GDT/TSS/IDT są przygotowywane, ale nie są ładowane;
+- odrębne obrazy testowe QEMU, które ładują struktury i wywołują kontrolowane #PF albo #DF;
+- przyszły scenariusz przejścia CR3, w którym wyjątek może wystąpić zarówno przed, jak i po zmianie korzenia.
+
+Nie jest to projekt kompletnego menedżera wyjątków ani zgoda na aktywację struktur. Nie zmienia kodu i nie deklaruje, że wszystkie wektory są obecnie obsługiwane.
+
+### 30.2. Potwierdzone fakty z kodu
+
+W badanej gałęzi potwierdzono:
+
+1. `boot/exception_stubs.S` definiuje stuby dla wektorów wyjątków 0–31 oraz awaryjne stuby wektorów 32–255. Stub bez kodu błędu dokłada na stos zero i numer wektora; stub wyjątków, dla których procesor dostarcza kod błędu, zachowuje ramkę sprzętową.
+2. #PF ma osobny stub, który zapisuje pierwotny RAX, odczytuje CR2 przed dalszymi operacjami i zachowuje CR2 w odrębnym slocie ramki.
+3. Wspólny punkt `vgk_exception_fatal_entry` wyłącza maskowalne przerwania instrukcją CLI, zachowuje rejestry ogólnego przeznaczenia i kończy w pętli HLT. W zwykłej ścieżce nie wraca do przerwanego kodu.
+4. Tablice wskaźników stubów wyjątków i wektorów są umieszczone w sekcji danych tylko do odczytu. Ich istnienie nie oznacza, że IDT jest aktywna.
+5. `src/ist_stacks.c` definiuje cztery oddzielne obszary BSS: #DF, NMI, #MC i #PF. Każdy ma obecnie 16 KiB, wyrównanie 4096 bajtów i jest sprawdzany pod kątem kanoniczności, nakładania i prawidłowego końca.
+6. Kod IST celowo nie tworzy jeszcze stron ochronnych wokół stosów. Jest to znane ograniczenie, a nie cecha już zapewniona przez mapowanie.
+7. `src/kernel_native.c` przygotowuje w BSS GDT, TSS, IDT i IDTR. W zwykłej ścieżce wykonuje budowę struktur, ale jawnie nie wykonuje LGDT, LTR ani LIDT.
+8. Zwykła ścieżka buduje tablicę 256 wektorów: 32 wektory wyjątków oraz 224 awaryjne stuby. Stub awaryjny dla IRQ nie jest równoważny obsłudze IRQ ani potwierdzeniu i zakończeniu przerwania kontrolera PIC/APIC.
+9. W konfiguracji testowej QEMU kod ładuje GDT, TSS i IDT, a następnie może wywołać kontrolowany #PF. Odrębna konfiguracja #DF celowo usuwa bramkę #PF, aby sprawdzić ścieżkę podwójnego błędu z użyciem IST1.
+10. Obserwatory testowe #PF i #DF najpierw sprawdzają, czy pełna ramka mieści się w granicach odpowiedniego stosu IST, i dopiero potem odczytują ją do kontekstu diagnostycznego.
+11. Obserwatory testowe używają wyjścia szeregowego i kończą zatrzymaniem CPU. Nie stanowią produkcyjnego mechanizmu odzyskiwania ani kontynuacji działania.
+12. W kodzie jądra komunikat diagnostyczny mówi o „trzech odrębnych stosach IST”, chociaż funkcja i tablice rzeczywiście przygotowują cztery stosy IST1–IST4. To rozbieżność tekstu diagnostycznego, którą należy poprawić w osobnej zmianie kodu, nie w tym dokumencie.
+
+### 30.3. Łańcuch zależności dla każdego wyjątku
+
+Dla każdego aktywnego wektora należy zbudować jawny łańcuch:
+
+`IDT gate → selector/code descriptor → stub → stack frame → fatal/capture entry → helper/observer (jeśli występuje) → dane diagnostyczne → wyjście lub zatrzymanie`
+
+Każdy element łańcucha musi mieć własny wpis manifestu lub jawne wskazanie, że jest częścią większego, zweryfikowanego zakresu.
+
+Minimalne obiekty:
+
+| Identyfikator | Zakres | Wymagane prawa | Warunek dostępności |
+|---|---|---|---|
+| `FAULT.IDT` | Pełna tablica bramek i jej limit | R-O, NX | W korzeniu, w którym IDTR wskazuje tę tablicę |
+| `FAULT.IDTR` | Obiekt pseudo-deskriptora IDTR | R-O, NX | W chwili wykonania LIDT; po załadowaniu baza IDTR nadal musi wskazywać dostępny zakres |
+| `FAULT.GDT` | Deskryptory kodu i TSS | R-O, NX po przygotowaniu | W korzeniu, w którym używane są selektory bramek i TSS |
+| `FAULT.TSS` | TSS z polami RSP i IST | R-W podczas inicjalizacji, później zgodnie z architekturą użycia; NX | W korzeniu, w którym procesor korzysta z TSS |
+| `FAULT.STUBS` | Kod stubów wektorów | R-X | W każdym korzeniu, w którym bramka może do nich skoczyć |
+| `FAULT.STUB.TABLES` | Tablice adresów stubów | R-O, NX | W fazie budowania IDT; po zbudowaniu tylko jeśli są dalej odczytywane |
+| `FAULT.FATAL.CODE` | Wspólny punkt awaryjny | R-X | W korzeniu aktywnym przy dostarczeniu wyjątku i podczas całego zatrzymania |
+| `FAULT.GPR.FRAME` | Ramka rejestrów i pól procesora | R-W, NX | Cały zakres musi mieścić się na aktywnym stosie |
+| `FAULT.IST1` | Stos #DF | R-W, NX | W korzeniu, w którym bramka #DF używa IST1 |
+| `FAULT.IST2` | Stos NMI | R-W, NX | W korzeniu, w którym bramka NMI używa IST2 |
+| `FAULT.IST3` | Stos #MC | R-W, NX | W korzeniu, w którym bramka #MC używa IST3 |
+| `FAULT.IST4` | Stos #PF | R-W, NX | W korzeniu, w którym bramka #PF używa IST4 |
+| `FAULT.CONTEXT.MAP` | Funkcje normalizacji ramki #PF/#DF | R-X | W konfiguracji, w której observer lub obsługa wywołuje te funkcje |
+| `FAULT.CONTEXT.DATA` | Rekord kontekstu i bufory lokalne | R-W, NX | W korzeniu, w którym kontekst jest tworzony i odczytywany |
+| `FAULT.SERIAL.CODE` | Funkcje serial_init/write/hex | R-X | Tylko gdy awaryjna ścieżka faktycznie wywołuje wyjście szeregowe |
+| `FAULT.SERIAL.STATE` | Stos, dane lokalne i stałe wyjścia szeregowego | R-W/NX lub R-O/NX według obiektu | Przez cały czas raportowania |
+| `FAULT.HALT` | Instrukcje CLI/HLT i pętla zatrzymania | R-X | Muszą pozostać mapowane aż do zatrzymania |
+
+Nie należy automatycznie wymagać mapowania kodu observera QEMU w obrazie produkcyjnym. Manifest powinien rozróżniać profile kompilacji: zwykły kernel, test #PF i test #DF. Każdy profil ma własny graf zależności i własne obiekty aktywne.
+
+### 30.4. Ramki sprzętowe i zakresy stosów
+
+Walidator musi uwzględniać różne formaty ramek, a nie zakładać jednego stałego układu dla wszystkich wyjątków:
+
+- wyjątki bez kodu błędu mają inny układ niż wyjątki z kodem błędu;
+- #PF ma dodatkowy slot CR2 tworzony przez stub;
+- #DF ma kod błędu sprzętowy i nie ma slotu CR2;
+- zmiana stosu przez IST wpływa na miejsce umieszczenia ramki;
+- pełna ramka może zawierać RIP, CS, RFLAGS, RSP i SS, a procedura zapisuje dodatkowo rejestry ogólnego przeznaczenia.
+
+Dla obecnych ścieżek testowych kod oczekuje ramki #PF o rozmiarze 23 słów 64-bitowych i ramki #DF o rozmiarze 22 słów. Te liczby są kontraktem konkretnych ścieżek testowych, nie uniwersalnym rozmiarem wszystkich ramek wyjątków.
+
+Przed dereferencją ramki należy:
+1. zweryfikować niepusty wskaźnik i rozmiar;
+2. sprawdzić przepełnienie obliczeń końca;
+3. potwierdzić, że cały zakres ramki mieści się w odpowiednim IST;
+4. dopiero wtedy odczytać pola i sprawdzić numer wektora oraz strukturę ramki.
+
+Samo sprawdzenie początku ramki nie wystarcza. Nie wolno odczytać ostatniego pola poza granicą stosu. W przypadku niezgodności ścieżka testowa ma zatrzymać CPU bez próby dalszego parsowania.
+
+### 30.5. Mapowanie dwóch korzeni podczas dostarczenia wyjątku
+
+Wyjątek może wystąpić w najgorszym możliwym momencie: przed zapisem CR3, bezpośrednio po nim albo podczas wykonywania kodu przejścia. Dlatego:
+
+1. Kod aktualnie wykonywany oraz jego następny cel skoku muszą być mapowane pod poprawnym VA w obu korzeniach, jeżeli przejście może nastąpić między tymi instrukcjami.
+2. Aktywna IDT musi być dostępna przez cały czas, w którym procesor może dostarczyć wyjątek. Jeżeli IDTR wskazuje tę samą tablicę przed i po zmianie, jej VA i PA muszą być spójne w obu korzeniach.
+3. Deskryptor kodu wskazany przez bramkę musi pozostać prawidłowy w aktywnej GDT. Jeżeli GDT jest zmieniana, kolejność i punkt przełączenia muszą być jawnie zaprojektowane.
+4. TSS i wybrany stos IST muszą być dostępne przed użyciem przez procesor. Samo przygotowanie wartości IST w strukturze TSS nie oznacza, że TSS został załadowany.
+5. Stos IST, kod stubu, wspólny punkt awaryjny i wszystkie dane używane przez tę ścieżkę muszą być mapowane w korzeniu, w którym następuje dostarczenie wyjątku.
+6. NMI i #MC nie mogą być uznane za wykluczone wyłącznie przez CLI. Plan przejścia musi zakładać możliwość wystąpienia zdarzenia niezamaskowanego.
+7. Jeżeli observer używa wyjścia szeregowego, trzeba zmapować także kod, stos i dane tego wyjścia oraz potwierdzić, że dostęp do portu jest dozwolony w danej fazie.
+8. Awaryjne zatrzymanie bez raportu wymaga mniej zależności niż raportowanie. Kontrakt powinien określić, czy priorytetem jest minimalne, niezawodne zatrzymanie, czy pełny raport diagnostyczny.
+
+Weryfikacja NEW bez wiarygodnego odczytu OLD nie dowodzi ciągłości obsługi wyjątku przez moment przełączenia. W takim przypadku wynik dla OLD pozostaje NIEZWERYFIKOWANY, a aktywacja CR3 nie może być uznana za gotową.
+
+### 30.6. Różnice między ścieżką zwykłą a obrazami QEMU
+
+| Element | Zwykła ścieżka jądra | Obrazy testowe QEMU |
+|---|---|---|
+| Budowa GDT/TSS/IDT/IDTR | Tak | Tak |
+| LGDT | Nie | Tak |
+| LTR | Nie | Tak |
+| LIDT | Nie | Tak |
+| Kontrolowane #PF | Nie w zwykłym profilu | Tak, w profilu #PF |
+| Kontrolowane #DF | Nie w zwykłym profilu | Tak, w odrębnym profilu #DF |
+| Observer C | Nie jest normalną ścieżką awaryjną | Wywoływany w dedykowanych testach |
+| Końcowe zachowanie | Stub awaryjny zatrzymuje CPU | Observer raportuje wynik i zatrzymuje CPU |
+
+Wynik testu QEMU potwierdza wyłącznie zakres sprawdzony przez dany obraz i konkretną konfigurację. Nie potwierdza aktywacji IDT w zwykłym jądrze, działania wszystkich 256 wektorów, poprawności każdego rodzaju wyjątku ani zachowania po przełączeniu CR3.
+
+### 30.7. Znane luki i niezgodności wymagające osobnego rozstrzygnięcia
+
+1. **Brak stron ochronnych IST.** Źródło stosów wyraźnie odracza guard pages. Manifest musi oznaczać ich brak jako ograniczenie; nie może raportować ochrony przed przepełnieniem stosu.
+2. **Nieaktywna IDT w zwykłym profilu.** Przygotowane bramki nie oznaczają, że procesor korzysta z IDT VGK.
+3. **Nieaktywne GDT/TSS w zwykłym profilu.** Wartości IST nie będą użyte przez procesor, dopóki właściwy TSS nie zostanie załadowany i poprawnie skonfigurowany.
+4. **Brak produkcyjnego observera.** Wspólny stub awaryjny zachowuje rejestry i zatrzymuje CPU; nie tworzy pełnego `VGK_EXCEPTION_CONTEXT` i nie uruchamia ogólnego raportowania C.
+5. **Brak obsługi IRQ.** Stub dla wektora 32–255 jest ścieżką fail-stop, nie dispatcherem. Brakuje kontraktu potwierdzania przerwań i bezpiecznego powrotu.
+6. **Różne formaty ramek.** Nie wolno używać mappera #PF do #DF ani ogólnego mappera do ramki z inną liczbą pól.
+7. **Komunikat o trzech stosach.** Źródło przygotowuje cztery stosy; komunikat należy poprawić w osobnym PR kodowym.
+8. **Brak pomiaru dwóch korzeni.** Testy ramek i IST nie są testami kompletności mapowania OLD/NEW.
+9. **Brak testu po przełączeniu CR3.** Nie istnieje potwierdzona ścieżka aktywacji nowego korzenia, na której można byłoby ocenić zachowanie wyjątków.
+10. **Wyjście szeregowe nie jest gwarantowane.** Awaria kontrolera, brak mapowania lub brak gotowości urządzenia może uniemożliwić raport. Ostatnia ścieżka zatrzymania nie może zależeć od powodzenia serializacji.
+
+### 30.8. Testy wymagane przed przyszłą aktywacją
+
+**Testy manifestu i zależności**
+1. Każdy aktywny wektor wskazuje istniejącą bramkę, poprawny selector i właściwy stub.
+2. Każdy stub wskazuje kompletne zakresy kodu i wszystkie dane, które odczytuje.
+3. Każdy używany IST ma osobny zakres, prawidłową długość, wyrównanie, brak nakładania i mapowanie każdej strony.
+4. Każdy łańcuch awaryjny kończy się mapowaną pętlą zatrzymania.
+5. Profil produkcyjny nie wymaga obiektów istniejących wyłącznie w profilach QEMU.
+6. Profil #PF i profil #DF mają osobne grafy zależności i odrębne ramki.
+7. Jeżeli raport szeregowy jest włączony, manifest obejmuje kod, stos, stałe, dane i urządzenie.
+8. Brak jakiegokolwiek obiektu krytycznego blokuje PASS manifestu.
+
+**Testy negatywne**
+1. Brak strony kodu stubu lub wspólnego punktu awaryjnego.
+2. Brak strony IDT, GDT lub TSS w korzeniu, w którym struktura jest aktywna.
+3. IST wskazuje zakres nieobecny, za krótki, niekanoniczny lub nakładający się.
+4. Ramka #PF ma mniej niż 23 słowa dostępnego obszaru albo wykracza poza IST4.
+5. Ramka #DF ma mniej niż 22 słowa dostępnego obszaru albo wykracza poza IST1.
+6. Mapper #PF otrzymuje wektor inny niż 14 lub mapper #DF otrzymuje wektor inny niż 8.
+7. Kod awaryjny próbuje wywołać funkcję C, której kod/stos/dane nie są mapowane.
+8. Test zakłada, że CLI blokuje NMI albo #MC.
+9. Test przypisuje PASS zwykłemu profilowi na podstawie samego testu QEMU.
+10. Test przypisuje PASS OLD na podstawie modelowego korzenia.
+11. Raport szeregowy jest wymagany, ale port lub jego ścieżka kodowa nie jest dostępna.
+12. Brak guard pages jest błędnie raportowany jako ochrona stosu.
+13. Komunikat diagnostyczny deklaruje trzy stosy, a manifest zawiera cztery; niespójność danych opisowych musi być wykryta.
+14. Awaryjny stub próbuje wrócić do przerwanego kodu mimo kontraktu fail-stop.
+
+**Testy integracyjne**
+- test obrazu #PF sprawdza bramkę, TSS, IST4, pełną ramkę, CR2 i zatrzymanie;
+- test obrazu #DF sprawdza brak dostarczenia #PF, bramkę #DF, IST1, pełną ramkę i zatrzymanie;
+- testy nie mogą być utożsamiane z testem aktywacji CR3;
+- przyszły test przejścia musi osobno sprawdzić dostarczenie kontrolowanego wyjątku przed i po zmianie korzenia, bez pomijania NMI/#MC i bez deklarowania bezpieczeństwa sprzętowego na podstawie samego modelu.
+
+### 30.9. Kryteria akceptacji
+
+Projekt ścieżek awaryjnych można uznać za kompletny do osobnego przeglądu implementacyjnego, gdy:
+- każdy aktywny wektor ma jawny i zweryfikowany łańcuch zależności;
+- profile zwykły, #PF i #DF są rozdzielone;
+- formaty ramek są opisane osobno;
+- zakres każdego używanego stosu i całej ramki jest weryfikowany przed odczytem;
+- GDT, IDT, TSS i IST mają jawny stan przygotowania/aktywacji;
+- kod, dane, stos i urządzenia wymagane przez raport są ujęte w manifeście;
+- znany brak guard pages jest jawnie raportowany;
+- IRQ nie są przedstawiane jako obsługiwane przez sam stub fail-stop;
+- testy QEMU nie są przedstawiane jako dowód działania po CR3;
+- oba korzenie mają osobne wyniki, a brak rzeczywistych danych OLD daje NIEZWERYFIKOWANY;
+- istnieje minimalna ścieżka zatrzymania, która nie zależy od powodzenia raportowania.
+
+### 30.10. Kontrola zgodności dokumentacyjnej
+
+Zmiana dotyczy wyłącznie audytu. Nie zmienia kodu, tablicy IDT, TSS, GDT, ABI, mapowania ani zachowania awaryjnego. Nie aktywuje struktur i nie wprowadza obsługi wyjątków do zwykłego profilu.
+
+**Punkty merytorycznie powiązane:** roboczo bezpieczeństwo pamięci, ciągłość wykonywania, ochrona stosów, integralność ścieżki startowej, kontrola wyjątków i awaryjne zatrzymanie. Nie przypisuje się im niepotwierdzonych numerów oryginalnego dokumentu nadrzędnego.
+
+**Punkty niezmieniane:** brak zmiany zatwierdzonych wymagań dokumentu głównego, protokołu startowego i reguły nieaktywnego CR3. Rozbieżność komunikatu o liczbie stosów IST została odnotowana jako zadanie dla osobnej zmiany kodowej; nie została naprawiona w tym PR.
+
+**Wynik:** specyfikacja dokumentacyjna wskazuje konkretne zależności i luki. Zwykła ścieżka jądra nie ma obecnie aktywnej własnej IDT/TSS/GDT, a kompletność mapowania obu korzeni dla wyjątków pozostaje NIEZWERYFIKOWANA.
+
+**Status prac:** tylko dokumentacja. Nie zmieniono kodu ani testów. Nie uruchamiano kompilacji, testów, CI, QEMU ani prób na fizycznym sprzęcie. CR3 pozostaje nieaktywowany.
