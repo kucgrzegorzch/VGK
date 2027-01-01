@@ -46,7 +46,7 @@ static int x86_begin_transaction(void *context, uintptr_t *flags)
         return -1;
 
     __asm__ volatile (
-        "pushfq\\n\\t"
+        "pushfq\n\t"
         "popq %0"
         : "=r"(*flags)
         :
