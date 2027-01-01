@@ -1785,3 +1785,205 @@ Zmiana dotyczy wyłącznie audytu. Nie zmienia kodu, tablicy IDT, TSS, GDT, ABI,
 **Wynik:** specyfikacja dokumentacyjna wskazuje konkretne zależności i luki. Zwykła ścieżka jądra nie ma obecnie aktywnej własnej IDT/TSS/GDT, a kompletność mapowania obu korzeni dla wyjątków pozostaje NIEZWERYFIKOWANA.
 
 **Status prac:** tylko dokumentacja. Nie zmieniono kodu ani testów. Nie uruchamiano kompilacji, testów, CI, QEMU ani prób na fizycznym sprzęcie. CR3 pozostaje nieaktywowany.
+
+
+## 31. Ochrona stosu jądra i stosów IST — strony ochronne, przepełnienie i granice mapowania
+
+### 31.1. Cel i zakres
+
+Celem jest określenie, jak wykrywać i ograniczać wyjście zapisu poza zakres stosu jądra oraz stosów IST. Rozdział rozróżnia:
+- kontrolę arytmetyczną zakresu stosu;
+- kontrolę mapowania i praw stron;
+- fizyczną ochronę granicy przez nieobecną stronę (guard page);
+- wykrycie przepełnienia i bezpieczną reakcję;
+- dowód, że strony ochronne nie są przypadkowo mapowane przez większy segment ELF lub sąsiedni obiekt.
+
+Samo wyrównanie do strony, sprawdzenie rozmiaru 16 KiB, brak nakładania stosów i test położenia ramki wyjątku nie tworzą ochrony przed przepełnieniem. Ochrona wymaga, aby strona lub strony graniczne nie miały mapowania Present w aktywnym korzeniu, a ich nieobecność była sprawdzona niezależnie.
+
+Rozdział jest specyfikacją audytową. Nie wprowadza guard pages w kodzie i nie aktywuje tablic stron ani IDT.
+
+### 31.2. Stan potwierdzony w źródłach
+
+W aktualnej gałęzi potwierdzono:
+
+1. `VGK_IST_STACK_SIZE` wynosi 16 KiB, `VGK_IST_STACK_ALIGNMENT` wynosi 4096 bajtów, a `VGK_IST_STACK_COUNT` wynosi 4.
+2. `src/ist_stacks.c` definiuje cztery statyczne tablice BSS: #DF, NMI, #MC i #PF. Każda jest wyrównana do 4096 bajtów i umieszczona w `.bss.ist`.
+3. Funkcja `vgk_ist_stacks_get_tops` sprawdza długość, wyrównanie, kanoniczność i brak nakładania zakresów, a następnie zwraca cztery końce stosów dla TSS.
+4. Funkcje granic #DF i #PF udostępniają przedziały półotwarte `[base,end)`. Nie ma analogicznych publicznych funkcji granic NMI i #MC w badanym nagłówku.
+5. Komentarz w źródle jawnie stwierdza, że guard pages są odroczone do czasu, gdy builder będzie umiał pozostawiać niezamapowane luki wokół zakresów.
+6. `boot/entry_native.S` ustanawia stos startowy o wielkości 16 KiB przez `vgk_boot_stack` i `vgk_boot_stack_top`. Nie definiuje osobnej strony ochronnej.
+7. `linker-native.ld` umieszcza `.bss` jako jeden obszar NOLOAD w zapisywalnym segmencie PT_LOAD; `.bss.ist` trafia do niego przez wzorzec `*(.bss*)`.
+8. `src/kernel_native.c` sprawdza, czy stos startowy mieści się w zapisywalnym, niewykonywalnym segmencie ELF. Następnie builder mapuje każdy cały segment ELF jako zakres tożsamościowy, według flag segmentu.
+9. Zatem w obecnym modelu stos startowy i statyczne stosy IST znajdują się w obszarze BSS należącym do mapowanego segmentu RW+NX. Samo dodanie symbolu „guard” do BSS nie utworzyłoby nieobecnej strony.
+10. Obecny test `tests/test_ist_stacks.c` sprawdza rozmiar, wyrównanie, kanoniczność, brak nakładania, końce stosów i argumenty NULL. Nie sprawdza nieobecności stron ochronnych w tablicach stron ani zachowania procesora przy przepełnieniu.
+11. Obecny builder odrzuca W+X i mapuje BSS wraz z segmentem danych. Nie ma w badanym kontrakcie oddzielnego manifestu stron ochronnych ani reguły wycinania luk z segmentu.
+12. Nie potwierdzono osobnego guard page dla stosu startowego, IST1–IST4 ani żadnego innego stosu awaryjnego.
+
+### 31.3. Rozróżnienie czterech poziomów ochrony
+
+| Poziom | Co sprawdza | Czego sam nie zapewnia |
+|---|---|---|
+| Arytmetyczny | Poprawny początek, koniec, długość, brak przepełnienia i nakładania | Nie zatrzymuje zapisu poza granicą |
+| Mapowania | Wszystkie wymagane strony są obecne i mają RW+NX | Nie wykrywa przejścia poza stos, jeśli sąsiednia strona też jest mapowana |
+| Guard page | Graniczna strona nie ma Present w aktywnym korzeniu | Nie gwarantuje bezpiecznej obsługi wyjątku, który sam został wywołany przepełnieniem |
+| Reakcja awaryjna | Określa, jak zatrzymać system po wykryciu przepełnienia | Nie zastępuje poprawnego mapowania i zapasu stosu awaryjnego |
+
+Wynik PASS na jednym poziomie nie może być przedstawiany jako PASS pozostałych poziomów. W szczególności aktualne testy IST potwierdzają układ statycznych buforów, a nie skuteczność guard pages.
+
+### 31.4. Model wymaganej ochrony stosu
+
+Dla każdego stosu manifest musi opisywać co najmniej:
+
+- `stack_id` i rolę (boot, kernel, IST1/#DF, IST2/NMI, IST3/#MC, IST4/#PF, ewentualny stos awaryjny);
+- `usable_base` i `usable_end` — dokładny przedział użyteczny;
+- `usable_size` — rozmiar bajtowy;
+- `guard_low_base` i `guard_low_size` — nieobecny zakres poniżej stosu, jeżeli jest wymagany;
+- `guard_high_base` i `guard_high_size` — nieobecny zakres powyżej stosu, jeżeli jest wymagany;
+- `virtual_base`, `physical_base`, VA i PA każdego zakresu osobno;
+- `required_permissions` dla stron użytecznych (RW+NX);
+- `guard_present_expected=false` oraz oczekiwany wynik niezależnego czytnika;
+- `alignment`, `page_size`, `growth_direction` i `initial_stack_pointer`;
+- `maximum_frame_size` i uzasadniony zapas dla najgłębszego dopuszczonego łańcucha wywołań;
+- `owner_root` oraz informację, czy stos musi istnieć w OLD, NEW, czy obu;
+- `lifetime_phase` i wszystkie ścieżki kodu mogące użyć stosu;
+- `verification_status` oddzielnie dla zakresu użytecznego i każdej strony ochronnej.
+
+Domyślny kierunek wzrostu stosu x86-64 jest w dół. Dlatego podstawową guard page jest strona bezpośrednio poniżej najniższego użytecznego adresu. Górna strona ochronna może być wymagana dla wykrywania błędnych zapisów poza końcem, ale nie zastępuje dolnej guard page. Projekt musi określić obie strony jawnie, zamiast zakładać, że wystarczy jedna.
+
+Rozmiar guard page powinien być co najmniej jedną stroną bazową 4 KiB, jeśli mapowanie korzysta z 4-KiB liści. Jeżeli w przyszłości użyte zostaną większe strony, builder musi umieć rozdzielić mapowanie tak, aby strona ochronna nie była przypadkowo objęta większym liściem. Nie wolno deklarować guard page, jeżeli nieobecność jest tylko logiczna w manifeście, a wpis nadrzędny/duży liść nadal mapuje zakres.
+
+### 31.5. Wymagania dla stosu startowego jądra
+
+Stos startowy jest używany zanim jądro przejdzie na jakikolwiek przyszły stos zarządzany przez własny scheduler. Jego ochronę trzeba traktować jako krytyczną dla samego wejścia do jądra.
+
+Wymagania:
+1. Linker musi wyznaczać dokładny zakres stosu użytecznego i oddzielne symbole stron ochronnych albo równoważne metadane.
+2. Zakres stosu nie może być przypadkowo scalony z większym mapowanym obszarem, który obejmuje guard page.
+3. Jeżeli stos pozostaje częścią jednego segmentu PT_LOAD RW, builder musi umieć wyciąć stronę ochronną z mapowania tego segmentu lub kontrakt ELF musi zostać zmieniony tak, aby zakresy były rozdzielone.
+4. Początkowy RSP musi wskazywać wyrównany, prawidłowy koniec stosu użytecznego, a nie stronę ochronną.
+5. Pełny zakres stosu, w tym obszar używany przez `call`, lokalne zmienne, zapisane rejestry i najgłębszy dopuszczony łańcuch wywołań, musi pozostać w granicach.
+6. Przed przejściem na inny stos kod musi potwierdzić jego mapowanie, prawa i zapas.
+7. Kod uruchomiony przed inicjalizacją własnego mechanizmu stron nie może polegać na guard page nowego korzenia. Dla OLD trzeba osobno ustalić, jakie mapowanie faktycznie istnieje.
+8. Nie wolno używać stosu, którego dolna granica nie została zweryfikowana w aktywnym korzeniu.
+
+### 31.6. Wymagania dla IST1–IST4
+
+Każdy z czterech stosów IST musi otrzymać osobne strony ochronne i osobny wpis manifestu. Nie wolno umieszczać czterech stosów w jednym dużym, niepodzielonym obszarze, jeśli uniemożliwia to ochronę ich sąsiadujących granic.
+
+Minimalne wymagania:
+- IST1/#DF: musi być najbardziej niezależną ścieżką obsługi podwójnego błędu; jego własny guard fault nie może prowadzić do nieograniczonej rekurencji #DF.
+- IST2/NMI: nie może zakładać, że NMI jest blokowane przez CLI; jego zakres musi być dostępny podczas krytycznego przejścia.
+- IST3/#MC: obsługa błędu maszyny wymaga szczególnie ostrożnej ścieżki fail-stop; nie wolno zakładać, że normalne usługi jądra są bezpieczne.
+- IST4/#PF: jest używany przy błędzie strony, więc nie może polegać na zwykłym mapowaniu lub stosie, którego brak mógł wywołać ten sam #PF.
+
+Wymagane są osobne kontrole dolnej i górnej strony ochronnej, zakresu użytecznego, top-of-stack, zgodności TSS.ISTn z końcem zakresu oraz mapowania każdego bajtu potencjalnej ramki sprzętowej i ramki zapisywanej przez stub.
+
+**Szczególne ograniczenie:** guard page stosu IST4 może sama wywołać #PF, a guard page IST1 może doprowadzić do kolejnego #DF. Dlatego wykrycie przepełnienia stosu awaryjnego nie może zależeć od użycia tego samego, już uszkodzonego stosu. Wymaga to osobnej, minimalnej polityki zatrzymania albo sprzętowo/architektonicznie uzasadnionej ścieżki awaryjnej. Do czasu zaprojektowania tej polityki nie wolno deklarować pełnej ochrony przed przepełnieniem IST.
+
+### 31.7. Wymagania dla buildera i niezależnego czytnika
+
+Builder musi obsłużyć jawne zakresy nieobecne. Dla każdej strony ochronnej powinien:
+1. sprawdzić kanoniczność VA i poprawność PA (jeśli PA jest w ogóle przypisany);
+2. sprawdzić wyrównanie do strony i brak przepełnienia;
+3. potwierdzić, że zakres ochronny nie należy do żadnego wymaganego zakresu użytecznego;
+4. wykryć, czy inny segment ELF, obiekt boot, pula tablic, MMIO lub mapowanie tożsamościowe nie pokrywa tego samego VA;
+5. odrzucić konflikt zamiast po cichu tworzyć mapowanie;
+6. pozostawić wpisy liści nieobecne i nie tworzyć dużego liścia obejmującego guard page;
+7. zachować rozdzielenie praw RW+NX dla stosu i braku Present dla guard page;
+8. sprawdzić wszystkie korzenie, w których stos może być używany.
+
+Niezależny czytnik powinien potwierdzić:
+- brak Present dla każdej strony ochronnej w każdym wymaganym korzeniu;
+- obecność wszystkich stron użytecznych;
+- efektywne RW+NX dla stron użytecznych;
+- brak aliasu, który udostępnia stronę ochronną pod innym VA w sposób sprzeczny z celem ochrony;
+- brak mapowania większą stroną, które obejmuje obszar ochronny;
+- brak niezamierzonego sąsiedztwa z obiektem, który może nadpisać guard page;
+- zgodność zakresów z linkerem, segmentami ELF i manifestem.
+
+Jeżeli czytnik nie potrafi udowodnić braku Present, wynik strony ochronnej to NIEZWERYFIKOWANY, nie PASS. Brak strony w manifeście nie jest dowodem braku mapowania w tablicach.
+
+### 31.8. Zapas stosu, limity i wykrywanie użycia
+
+Rozmiar 16 KiB jest aktualną stałą implementacyjną, a nie dowodem, że każdy stos jest wystarczająco duży dla wszystkich przyszłych ścieżek. Każdy stos wymaga osobnego uzasadnienia maksymalnego zużycia.
+
+Wymagane mechanizmy projektowe:
+- analiza najgłębszego łańcucha wywołań i największych ramek;
+- uwzględnienie ramek sprzętowych, stubów assembly, zapisanych rejestrów i wyrównania ABI;
+- uwzględnienie przerwania/asynchronicznego wyjątku w najgorszym momencie;
+- określenie, czy funkcje używane na stosie mogą rekurencyjnie wywoływać diagnostykę;
+- opcjonalny znacznik/kanarek lub wzorzec wypełnienia jako diagnostyka maksymalnego zużycia, nigdy jako zamiennik guard page;
+- określenie minimalnego zapasu, poniżej którego system nie powinien rozpoczynać operacji;
+- rozdzielenie limitów stosu normalnego i awaryjnego.
+
+Kanarek może zostać nadpisany bez natychmiastowego wyjątku, a jego kontrola następuje dopiero wtedy, gdy kod wykona kontrolę. Nie może więc być przedstawiany jako równoważny stronie ochronnej. Wskaźnik RSP i pomiar „high-water mark” są informacją diagnostyczną, nie dowodem bezpieczeństwa.
+
+### 31.9. Testy pozytywne i negatywne
+
+**Testy pozytywne**
+1. Stos startowy ma dokładny zakres użyteczny i dolną stronę ochronną nieobecną w docelowym korzeniu.
+2. Każdy IST ma osobny zakres użyteczny oraz nieobecną dolną stronę ochronną.
+3. Wszystkie strony użyteczne są obecne jako RW+NX.
+4. Guard page nie jest pokryta żadnym liściem 4 KiB ani większym mapowaniem.
+5. Dwa sąsiednie stosy mają odrębne guard pages i nie nakładają się.
+6. Początkowy RSP i wszystkie TSS.IST wskazują właściwe końce zakresów użytecznych.
+7. Niezależny czytnik potwierdza brak Present w OLD i NEW, jeżeli oba są wymagane i rzeczywiście dostępne do kontroli.
+8. Test modelowy oznacza korzeń jako MODEL i nie udaje pomiaru firmware.
+9. Test high-water mark prawidłowo mierzy zużycie bez zmiany praw mapowania.
+10. Wyłączenie stosu opcjonalnego z profilu jest poparte grafem zależności.
+
+**Testy negatywne**
+1. Guard page ma Present w jednym z wymaganych korzeni.
+2. Duży liść PD/PT obejmuje stronę ochronną.
+3. Inny segment ELF lub zakres identity map pokrywa guard page.
+4. Stos użyteczny nie ma wszystkich stron albo ma stronę z prawem X.
+5. Stos jest mapowany jako W+X.
+6. Guard page jest wyrównana nieprawidłowo lub jej zakres przepełnia arytmetykę.
+7. Dolna guard page jest pominięta, a manifest twierdzi, że stos rośnie w dół i jest chroniony.
+8. RSP lub TSS.IST wskazuje do guard page albo poza zakresem użytecznym.
+9. Stosy dwóch IST nakładają się lub dzielą stronę bez jawnego kontraktu.
+10. Kanarek jest traktowany jako jedyny dowód ochrony.
+11. Brak danych OLD zostaje błędnie przedstawiony jako PASS.
+12. Czytnik nie potrafi sprawdzić większych stron i mimo to deklaruje brak mapowania guard page.
+13. #PF na IST4 powoduje próbę raportowania na tym samym uszkodzonym stosie.
+14. #DF na IST1 wywołuje rekurencyjną ścieżkę wymagającą ponownego użycia IST1.
+15. Nie wykazano wystarczającego zapasu dla pełnej ramki sprzętowej i stubu.
+16. Błąd resolvera lub nieznany wpis jest traktowany jako nieobecność Present bez dowodu.
+17. Raport agreguje pozytywne kontrole rozmiaru z brakiem guard page i zwraca PASS.
+
+**Testy integracyjne**
+- test mapowania segmentu ELF z wyciętymi stronami ochronnymi;
+- test braku Present po przejściu niezależnego czytnika po całym korzeniu;
+- test celowego dostępu do guard page w izolowanym obrazie testowym, z osobną, bezpieczną ścieżką obserwacji;
+- test braku rekurencji w awaryjnej obsłudze #PF/#DF;
+- test granic stosu startowego przed przejściem na dalszy stos;
+- test profili produkcyjnego, #PF i #DF, bez przenoszenia wyniku jednego profilu na drugi.
+
+Celowe wywołanie błędu strony w obrazie testowym nie jest dowodem, że produkcyjna ścieżka może bezpiecznie obsłużyć przepełnienie. Test musi jasno określić, czy bada jedynie brak Present, czy także skuteczne zatrzymanie bez rekurencji.
+
+### 31.10. Kryteria akceptacji
+
+Projekt ochrony stosów jest gotowy do osobnego przeglądu implementacyjnego dopiero wtedy, gdy:
+- stos startowy i każdy używany IST mają jawne zakresy użyteczne oraz ochronne;
+- linker, segmenty ELF i builder nie mapują przypadkowo guard pages;
+- builder potrafi zachować nieobecne strony także przy większych mapowaniach;
+- niezależny czytnik potwierdza brak Present i efektywne prawa stron;
+- każdy stos ma uzasadniony rozmiar i zapas;
+- RSP oraz TSS.IST wskazują wyłącznie zakres użyteczny;
+- awaryjna reakcja na przepełnienie nie wymaga użycia stosu, którego granica została przekroczona;
+- testy obejmują OLD/NEW i nie utożsamiają modelu z rzeczywistym firmware;
+- znane braki pozostają jawnie oznaczone jako NIEZWERYFIKOWANE.
+
+Do spełnienia tych kryteriów nie należy włączać guard pages jako rzekomo działającej ochrony w opisie wydania. Nie należy też aktywować nowego CR3 tylko po to, aby sprawdzić nieukończony kontrakt stosów.
+
+### 31.11. Kontrola zgodności dokumentacyjnej
+
+Zmiana wyłącznie opisuje wymagania bezpieczeństwa stosów i luki istniejącej implementacji. Nie zmienia kodu, linker script, segmentów ELF, buildera, testów, ABI ani zachowania CPU.
+
+**Punkty merytorycznie powiązane:** roboczo bezpieczeństwo pamięci, ochrona stosów, granice obiektów, odporność na błędy i bezpieczny rozruch. Nie przypisuje się im niepotwierdzonych numerów oryginalnego dokumentu nadrzędnego.
+
+**Punkty niezmieniane:** brak zmiany zatwierdzonych wymagań dokumentu głównego, reguły W^X i zasady nieaktywnego CR3. W szczególności rozdział nie stwierdza, że guard pages już istnieją.
+
+**Wynik:** w obecnym kodzie potwierdzono statyczne stosy 16 KiB i kontrolę ich układu, ale nie potwierdzono stron ochronnych ani testów przepełnienia. Ochrona przed przepełnieniem stosu pozostaje NIEZWERYFIKOWANA i wymaga osobnego projektu zmian linkera, buildera, czytnika i ścieżek awaryjnych.
+
+**Status prac:** tylko dokumentacja. Nie zmieniono kodu, linkera ani testów. Nie uruchamiano kompilacji, testów, CI, QEMU ani prób na fizycznym sprzęcie. CR3 pozostaje nieaktywowany.
