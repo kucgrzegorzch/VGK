@@ -66,8 +66,8 @@ Numery te należą do aneksu rekonstrukcyjnego i nie są przedstawiane jako potw
 1. **Segment:** każdy segment inny niż 0 jest odrzucany. Mechanism 1 nie jest przedstawiany jako obsługa PCIe ECAM.
 2. **Zakres:** dozwolone są wyłącznie wyrównane odczyty 32-bitowe z offsetów 0x00–0xFC.
 3. **Zapis:** do portu CF8 zapisywany jest wyłącznie selektor adresu. Nie ma funkcji zapisu do danych konfiguracyjnych urządzenia.
-4. **Sekwencja:** CF8 i CFC są używane wewnątrz sekcji krytycznej. Backend zachowuje poprzedni stan lokalnego IF i nie włącza przerwań, jeśli były wyłączone.
-5. **SMP:** backend jest przeznaczony wyłącznie dla BSP, dopóki VGK nie ma synchronizacji międzyprocesorowej. Samo CLI nie blokuje innego rdzenia. Nie wolno używać tego backendu równolegle na wielu CPU.
+4. **Sekwencja:** CF8 i CFC są używane wewnątrz jednej transakcji. Backend odczytuje RFLAGS i wymaga, aby lokalna flaga IF była już wyzerowana; jeśli przerwania są włączone, odmawia dostępu. Nie wykonuje CLI ani STI i nie zmienia stanu IF.
+5. **SMP:** backend jest przeznaczony wyłącznie dla BSP, dopóki VGK nie ma synchronizacji międzyprocesorowej. Kontrola IF nie blokuje innego rdzenia. Nie wolno używać tego backendu równolegle na wielu CPU.
 6. **Brak automatycznej aktywacji:** zwykła ścieżka startowa nie inicjalizuje backendu i nie odczytuje sprzętu. Nie włącza bus mastering, MSI/MSI-X, DMA, BAR, MMIO ani przerwań urządzeń.
 7. **Brak sterowników:** nie dodano enumeratora jądrowego, rejestru urządzeń, sterownika dysku, USB, sieci, audio ani GPU.
 8. **Brak ECAM:** rozszerzona przestrzeń PCIe, MCFG i wiele segmentów pozostają poza zakresem.
@@ -80,7 +80,8 @@ Dodano testy symulowanego transportu:
 - segment niezerowy, urządzenie poza zakresem, funkcja poza zakresem;
 - niezgodny offset i próba wejścia do obszaru rozszerzonego;
 - błędy zapisu selektora i odczytu danych;
-- przywrócenie sekcji krytycznej przy błędach;
+- domknięcie transakcji przy błędach transportu;
+- odmowa transakcji, gdy warunek IF=0 nie jest spełniony;
 - brak wymaganych callbacków i argumentów.
 
 Cel `pci-config-test` jest dołączony do `native-kernel-test`. Backend x86-64 jest kompilowany i linkowany do zwykłego obrazu jądra. Test hostowy korzysta z symulowanych callbacków i nie wykonuje uprzywilejowanego I/O.
