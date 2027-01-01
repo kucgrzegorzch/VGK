@@ -1,0 +1,103 @@
+# Fundament odczytu konfiguracji PCI — kontrola zgodności i zakres wdrożenia
+
+**Status:** implementacja w osobnym branchu i PR; nie jest zatwierdzonym wydaniem VGK.  
+**Data:** 1 stycznia 2027 r.  
+**Zakres:** tylko odczyt 32-bitowych rejestrów konfiguracyjnych PCI przez klasyczny mechanizm PCI Configuration Mechanism 1.  
+**Branch:** `feature/pci-config-readonly-mech1`  
+**Baza:** `fix/pci-incomplete-boot-protocol`, commit bazowy `517eab2aec384b83d90ed018bb214b59f1491c48`.
+
+## 1. Dokumenty nadrzędne sprawdzone przed zmianą
+
+- `docs/GLÓWNE_ZAŁOŻENIA_SYSTEMOWE.md`, branch `docs/governance-document-registry`, blob SHA `e368539cb21d0145d5e4ed97c17a0a47f54a6719`.
+- `docs/governance/REJESTR_DOKUMENTOW_NADRZEDNYCH.md`, ten sam branch, blob SHA `d6b2c30cdc14f14a74ce9250fb0ca3cac4e274a9`.
+- Dokument główny ma status kanonicznego dokumentu roboczego. Aneks 12 jawnie oznacza punkty 1–59 jako rekonstrukcję redakcyjną, a nie potwierdzony dosłowny tekst pierwotnej listy.
+- Zasady rozdziału 11 oraz reguły nadrzędności i ochrony dokumentu pozostają obowiązujące dla tej pracy.
+
+## 2. Dokładny zakres zmian
+
+Zmiany obejmują:
+- `include/vgk_pci_config.h` — typy wyniku i kontrakt transportu wejścia/wyjścia;
+- `src/pci_config.c` — walidacja parametrów i tylko-odczytowa transakcja Mechanism 1;
+- `src/pci_config_x86.c` — backend x86-64 dla portów CF8/CFC i zachowanie lokalnego stanu IF;
+- `tests/test_pci_config.c` — testy z symulowanym transportem;
+- `Makefile` — kompilacja modułów w obrazie jądra, nowy cel testowy i dołączenie testu do `native-kernel-test`.
+
+Moduł obsługuje wyłącznie segment PCI 0 oraz wyrównane odczyty 32-bitowe z konwencjonalnego obszaru konfiguracji 256 bajtów (offsety 0x00–0xFC). Odczyt używa zapisu selektora adresu do portu CF8, a następnie odczytu danych z CFC. Nie wykonuje zapisu do rejestrów konfiguracyjnych urządzenia.
+
+Backend x86 jest inicjalizowany przez wypełnienie tabeli funkcji; sama inicjalizacja nie wykonuje instrukcji wejścia/wyjścia. Funkcje portowe wykonują uprzywilejowane instrukcje x86 i mogą być użyte wyłącznie w odpowiednim kontekście jądra. Moduł nie jest jeszcze wywoływany podczas zwykłego startu VGK i nie skanuje magistrali automatycznie.
+
+## 3. Kontrola zgodności z dokumentem głównym
+
+| Obszar dokumentu | Związek ze zmianą | Ocena i ograniczenia |
+|---|---|---|
+| Rozdział 1 — nadrzędność dokumentu | Każda zmiana pozostaje podporządkowana dokumentowi głównemu. | Nie zmieniono dokumentu nadrzędnego ani jego reguł. |
+| Rozdział 2 — zasady pracy i bezpieczeństwa | Osobny branch/PR, jawny zakres, testy i ocena ryzyka. | Zachowano pracę przez PR. Nie scalono zmian i nie zmieniono `main`. |
+| Rozdział 3 — niezależna architektura VGK | Backend jest częścią własnego jądra x86-64 i korzysta z mechanizmu architektury PCI. | Nie dodano zależności od Linuksa, Windows ani systemów Apple. Nie zmieniono mechanizmu rozruchu. |
+| Rozdział 4 — IOS | Brak bezpośredniego związku z odczytem PCI. | IOS, jego uprawnienia, test i komunikaty pozostają nietknięte. |
+| Rozdział 5 — właścicielstwo i ciągłość | Zachowanie historii zmian i decyzji. | Nie zmieniono autorstwa, własności ani zasad ciągłości. |
+| Rozdział 6 — dostęp właściciela i odzyskiwanie | Brak związku funkcjonalnego. | Klucze, odzyskiwanie, szyfrowanie i tożsamość właściciela pozostają nietknięte. |
+| Rozdział 7 — ochrona uruchamiania i wydań, punkty 60–65 | Zmiana jest wyłącznie kodem jądrowego odczytu PCI. | Nie zmieniono ani nie osłabiono ochrony składników, oficjalnych wydań, mechanizmu startu ani zakresu punktu 65. |
+| Rozdział 8 — identyfikacja wizualna | Brak związku funkcjonalnego. | Nie zmieniono logo, pierwszej karty ani wymogu widocznego adresu projektu. |
+| Rozdział 9 — pakiety wymagań | Zmiana implementacyjna nie zmienia statusu pakietów. | Nie zatwierdzono, nie otwarto i nie zmieniono żadnego pakietu wymagań. |
+| Rozdział 10 — status odzyskania treści | Wymaga ostrożności przy interpretacji numeracji. | Nie przypisano nowym ustaleniom numerów oryginalnych punktów. |
+| Rozdział 11 — polityka nadrzędności i kontroli aktualizacji | Obowiązkowa kontrola zmiany i brak automatycznej zgody. | PR zawiera zakres, ryzyko, testy i kontrolę zgodności. Sam PR, test ani rekomendacja nie zastępują osobistej zgody właściciela na scalenie/wydanie. Nie zmieniono mechanizmu ochrony dokumentu ani przyszłej polityki aktualizacji. |
+| Aneks 12.1 — tożsamość i niezależność | Nowy kod jest składnikiem własnego jądra. | Zachowano niezależny charakter VGK. Numery aneksu są rekonstrukcyjne. |
+| Aneks 12.2 — sprzęt i procesor | Backend x86-64 wykorzystuje portowe I/O procesora. | Zakres jest zgodny z architekturą x86-64; nie deklaruje uniwersalnej obsługi wszystkich chipsetów i segmentów PCI. |
+| Aneks 12.3 — uruchamianie i instalacja | Moduł jest linkowany do obrazu jądra, ale nie zmienia ścieżki startowej. | UEFI/BIOS, instalator, USB i protokół startowy pozostają bez zmian. |
+| Aneks 12.4 — jądro, pamięć, urządzenia i stabilność | Bezpośrednio związany obszar: kontrolowany interfejs urządzeń i walidacja. | Odczyt wymaga jawnego transportu, waliduje BDF/segment/offset, serializuje parę CF8/CFC i zwraca jawne kody błędów. Nie uruchamia urządzeń ani sterowników. |
+| Aneks 12.5 — interfejs użytkownika | Brak związku funkcjonalnego. | Nie zmieniono UI, języka, komunikatów ani działań użytkownika. |
+| Aneks 12.6 — IOS, bezpieczeństwo i prywatność | Zmiana dotyczy uprzywilejowanego dostępu do magistrali. | Nie przyznano IOS żadnych uprawnień. Nie dodano dostępu użytkownika ani sterownika zewnętrznego. Zakres dostępu jest wąski i tylko do odczytu. |
+| Aneks 12.7 — wydania i odpowiedzialność | Kod podlega przeglądowi, testom i decyzji właściciela. | Nie wydano oficjalnej wersji, nie zmieniono podpisywania ani procesu wydawniczego. |
+
+### 3.1. Powiązanie z odtworzonymi wymaganiami 1–59
+
+W szczególności merytorycznie powiązane są odtworzone redakcyjnie zagadnienia:
+- pkt 2 i 8–10 — własne jądro i architektura x86-64;
+- pkt 14–15 — ochrona mapowania pamięci i przyszła obsługa przerwań;
+- pkt 26–29 — rozdzielenie uprawnień, ochrona pamięci, kontrola błędów i bezpieczne zatrzymanie;
+- pkt 30 — kontrolowane interfejsy obsługi urządzeń;
+- pkt 31–32 — inwentaryzacja i jawne rozróżnianie niekompletności;
+- pkt 33–34 — ograniczanie awarii i testowanie stabilności.
+
+Numery te należą do aneksu rekonstrukcyjnego i nie są przedstawiane jako potwierdzona numeracja oryginalnych założeń. Nie zmieniają statusu żadnego punktu ani nie stanowią nowej decyzji właściciela.
+
+## 4. Granice bezpieczeństwa tej implementacji
+
+1. **Segment:** każdy segment inny niż 0 jest odrzucany. Mechanism 1 nie jest przedstawiany jako obsługa PCIe ECAM.
+2. **Zakres:** dozwolone są wyłącznie wyrównane odczyty 32-bitowe z offsetów 0x00–0xFC.
+3. **Zapis:** do portu CF8 zapisywany jest wyłącznie selektor adresu. Nie ma funkcji zapisu do danych konfiguracyjnych urządzenia.
+4. **Sekwencja:** CF8 i CFC są używane wewnątrz sekcji krytycznej. Backend zachowuje poprzedni stan lokalnego IF i nie włącza przerwań, jeśli były wyłączone.
+5. **SMP:** backend jest przeznaczony wyłącznie dla BSP, dopóki VGK nie ma synchronizacji międzyprocesorowej. Samo CLI nie blokuje innego rdzenia. Nie wolno używać tego backendu równolegle na wielu CPU.
+6. **Brak automatycznej aktywacji:** zwykła ścieżka startowa nie inicjalizuje backendu i nie odczytuje sprzętu. Nie włącza bus mastering, MSI/MSI-X, DMA, BAR, MMIO ani przerwań urządzeń.
+7. **Brak sterowników:** nie dodano enumeratora jądrowego, rejestru urządzeń, sterownika dysku, USB, sieci, audio ani GPU.
+8. **Brak ECAM:** rozszerzona przestrzeń PCIe, MCFG i wiele segmentów pozostają poza zakresem.
+
+## 5. Testy i dowody
+
+Dodano testy symulowanego transportu:
+- poprawne kodowanie BDF i offsetu, w tym graniczny offset 0xFC;
+- dokładny wybór portów CF8/CFC;
+- segment niezerowy, urządzenie poza zakresem, funkcja poza zakresem;
+- niezgodny offset i próba wejścia do obszaru rozszerzonego;
+- błędy zapisu selektora i odczytu danych;
+- przywrócenie sekcji krytycznej przy błędach;
+- brak wymaganych callbacków i argumentów.
+
+Cel `pci-config-test` jest dołączony do `native-kernel-test`. Backend x86-64 jest kompilowany i linkowany do zwykłego obrazu jądra. Test hostowy korzysta z symulowanych callbacków i nie wykonuje uprzywilejowanego I/O.
+
+**Status testów przy przygotowaniu PR:** nie uruchomiono lokalnej kompilacji, testów, CI ani QEMU. Oczekiwane jest automatyczne wykonanie workflow po otwarciu PR; wynik należy odnotować osobno. Test symulowany nie jest dowodem działania na fizycznym sprzęcie.
+
+## 6. Wymagane dalsze kroki przed rozszerzeniem
+
+- uzyskać wynik kompilacji i testów CI dla dokładnego SHA PR;
+- przejrzeć wynik niezależnie, poprawić ewentualne błędy;
+- nie używać backendu na wielu CPU przed dodaniem blokady SMP;
+- dopiero w osobnym etapie zaprojektować ECAM/MCFG i odczyt przestrzeni rozszerzonej;
+- późniejsze BAR, MMIO, DMA, MSI/MSI-X i sterowniki wymagają osobnych kontraktów i testów;
+- przed scaleniem lub wydaniem wymagana pozostaje wyraźna zgoda właściciela.
+
+## 7. Wynik kontroli
+
+Zmiana realizuje ograniczony, zgodny z architekturą x86-64 fundament odczytu konfiguracji PCI, ale nie stanowi kompletnego podsystemu PCI ani sterownika urządzeń. Nie zmienia wymagań nadrzędnych, ABI rozruchowego, danych `VGK_BOOT_INFO`, mechanizmu uruchamiania ani zachowania zwykłej ścieżki startowej.
+
+Kontrola jest oceną statyczną zakresu i zgodności z dostępnym dokumentem. Ponieważ część punktów 1–59 ma status rekonstrukcji redakcyjnej, nie przypisuje się im niepotwierdzonego literalnego brzmienia ani nie deklaruje się pełnego potwierdzenia oryginalnej listy. Zmiana pozostaje propozycją w PR do czasu przeglądu, wyników testów i decyzji właściciela.
