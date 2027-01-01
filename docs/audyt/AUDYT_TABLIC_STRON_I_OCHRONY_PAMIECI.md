@@ -615,3 +615,51 @@ Wymóg „mapowane w obu korzeniach” dotyczy adresów wirtualnych używanych w
 Nie zmieniano kodu i nie uruchamiano kompilacji, testów, CI ani QEMU/sprzętu. Jest to audyt statyczny badanych źródeł i kontraktu, a nie dowód wykonawczy.
 
 **Zalecany następny etap:** przygotować tabelę inwentarza obiektów przejścia — symbol, zakres, źródło adresu, prawa wymagane oraz sposób weryfikacji obecności w obu mapach. Dopiero po jej zatwierdzeniu można zaprojektować osobny test integracyjny i stub; nie należy jeszcze aktywować CR3.
+
+
+## 23. Inwentarz obiektów wymaganych przy przyszłym przełączeniu CR3
+
+### 23.1. Zasada mapowania zastosowana obecnie
+
+`build_inactive_page_tables()` mapuje każdy segment ELF jądra jako cały zakres `physical_base..physical_base+memory_size`, zgodnie z prawami segmentu. Obejmuje to również obiekty BSS znajdujące się wewnątrz segmentu RW+NX. Funkcja dodatkowo mapuje osobno `VGK_BOOT_INFO`, znormalizowaną mapę pamięci, pulę tablic stron i opcjonalne obiekty ACPI/framebuffer/MMIO.
+
+W konsekwencji obecny plan mapowań nie wymienia osobno każdego symbolu globalnego jądra. Obiekty należące do segmentów ELF są objęte mapowaniem przez zakres segmentu. Jest to korzystne dla kompletności, ale oznacza też, że sam przegląd listy zakresów z `paging_ranges.c` nie pokazuje osobno GDT, TSS, IDT ani stosów IST — ich pokrycie wynika z zakresów segmentów ELF.
+
+### 23.2. Inwentarz obiektów i wymagań
+
+| Obiekt | Źródło / rozmiar znany z kodu | Obecny stan i wymaganie dla obu korzeni |
+|---|---|---|
+| Kod jądra i przyszłego stubu | Segmenty ELF PT_LOAD; rozmiary z `memory_size` | Segmenty są mapowane według praw ELF. Przyszły stub musi znajdować się w segmencie wykonywalnym i zachować ten sam adres wirtualny po zmianie CR3. |
+| Bieżący stos jądra | `vgk_boot_stack..vgk_boot_stack_top`, 16 KiB | Cały stos jest sprawdzany pod kątem przynależności do segmentu RW+NX. Mapowanie całego segmentu obejmuje stos. Musi pozostać dostępny przez całe przejście. |
+| `VGK_BOOT_INFO` | `sizeof(*boot_info)` | Mapowany osobno jako RO+NX. Wskaźnik przekazany w RDI musi pozostać ważny, jeśli będzie używany po przełączeniu. |
+| Znormalizowana mapa pamięci | `memory_map_address`, `memory_map_size` | Mapowana w całości jako RO+NX. Musi pozostać dostępna, jeśli przyszła ścieżka przejścia lub kod po przejściu odczytuje jej dane. |
+| Pula tablic stron | `page_table_pool_base` × liczba stron | Mapowana w całości RW+NX. Nowy korzeń i wszystkie osiągalne strony tablic muszą pozostać dostępne; pula nie może zostać zwolniona. |
+| GDT | `vgk_kernel_gdt[VGK_GDT_ENTRY_COUNT]`, 5 wpisów po 8 bajtów | Statyczny obiekt BSS. Cały segment BSS/RW+NX obejmuje go w mapowaniu segmentowym. Kod przygotowuje GDT, lecz zwykła ścieżka nie wykonuje LGDT. |
+| TSS | `vgk_kernel_tss`, 104 bajty | Statyczny obiekt BSS, wypełniany adresami IST. Musi być dostępny po załadowaniu TR i przez cały czas używania TSS. |
+| IDT | `vgk_kernel_idt`, 256 × 16 = 4096 bajtów | Statyczny obiekt BSS, przygotowywany z adresami stubów. Test strukturalny sprawdza jego rozmiar i wyrównanie. Musi pozostać dostępny, jeśli zostanie załadowany przez LIDT. |
+| IDTR | `vgk_kernel_idtr`, 10 bajtów | Statyczny obiekt BSS; test sprawdza rozmiar 10 bajtów i wyrównanie. Po LIDT procesor używa wartości bazowej i limitu zapisanych w rejestrze IDTR, natomiast sama tablica IDT musi być mapowana. |
+| Stosy IST1–IST4 | Cztery tablice BSS, każda 16 KiB i wyrównana do 4 KiB | Wszystkie są weryfikowane pod względem rozmiaru, wyrównania, kanoniczności i braku nakładania. Test ELF potwierdza ich położenie w końcówce BSS segmentu RW+NX. Każdy stos musi być mapowany, zanim odpowiedni wpis IST może być użyty. |
+| Stub-y wyjątków i wektorów | `boot/exception_stubs.S`, kod w sekcji tekstowej | Adresy są umieszczane w przygotowywanej IDT. Kod stubów musi być mapowany jako wykonywalny, jeżeli IDT zostanie aktywowana. |
+| Dane statyczne używane przez stub | Zależne od przyszłej implementacji | Nie istnieje jeszcze stub CR3, więc nie ma kompletnej listy jego odwołań. Przyszły audyt musi objąć także literały, tablice, dane globalne i ewentualne odwołania generowane przez kompilator. |
+
+### 23.3. Ważne rozróżnienie: zwykła ścieżka i obrazy testowe
+
+W zwykłej ścieżce jądra GDT, TSS, IDT i IDTR są przygotowywane, ale nie są ładowane. Skrypt `tests/check_native_kernel.py` sprawdza, że w badanym zwykłym obrazie nie ma instrukcji LGDT, LTR, LIDT, zapisu CR0/CR3/CR4, WRMSR ani instrukcji zmiany TLB.
+
+Istnieją jednak odrębne obrazy QEMU do testowania wyjątków. W ścieżce `vgk_qemu_trigger_page_fault()` i odpowiednim teście double fault wykonywane są LGDT, LTR i LIDT, aby przetestować obsługę kontrolowanych wyjątków. Nie wolno więc uogólniać stwierdzenia „VGK nigdzie nie ładuje GDT/IDT/TSS” na wszystkie obrazy testowe. Poprawne stwierdzenie brzmi: produkcyjna/normalna ścieżka natywnego jądra nie aktywuje tych struktur; dedykowane obrazy QEMU mają osobną ścieżkę testową, która je aktywuje.
+
+### 23.4. Granice obecnych dowodów
+
+1. Test `check_native_kernel.py` potwierdza obecność i położenie czterech stosów IST oraz rozmiar i wyrównanie IDT/IDTR w konkretnym wynikowym ELF, jeśli test zostanie uruchomiony na tym artefakcie. W tej analizie nie uruchamiano go ponownie.
+2. Test nie sprawdza wprost symboli `vgk_kernel_gdt` i `vgk_kernel_tss` ani nie dowodzi kompletnego zestawu ich adresów w dwóch korzeniach.
+3. Mapowanie całych segmentów ELF daje statyczną podstawę do objęcia obiektów BSS, ale nie zastępuje testu, który porówna konkretne adresy i zakresy obiektów z wpisami obu rzeczywistych korzeni.
+4. Nie istnieje jeszcze stub CR3, więc nie można wiarygodnie podać jego końcowej listy odwołań, argumentów, rejestrów i danych pomocniczych.
+5. Obecny kod sprawdza położenie zwykłego stosu w segmencie RW+NX. Nie ma jeszcze wspólnej kontroli przejścia, która w jednym miejscu potwierdziłaby mapowanie stosu, kodu, deskryptorów i wszystkich IST w starym oraz nowym korzeniu.
+
+### 23.5. Wniosek i wymaganie dla przyszłego testu
+
+Na obecnym etapie można sporządzić inwentarz obiektów znanych z kodu i wskazać, że większość obiektów jądra jest obejmowana przez mapowanie całych segmentów ELF. Nie można jednak uznać tego za dowód gotowości do CR3: nie istnieje jeszcze implementacja przejścia, a obecne testy nie porównują pełnego inwentarza z oboma korzeniami.
+
+Przyszły test integracyjny powinien otrzymać jawny opis obiektów (adres początkowy, długość, wymagane prawa, rodzaj obiektu) i sprawdzić każdy zakres w obu korzeniach. Powinien objąć także kod stubu, cały aktywny stos, GDT, TSS, IDT, IDTR jako dane źródłowe, wszystkie cztery IST, stub-y wyjątków oraz dane pomocnicze. Test musi odrzucać brak strony, niezgodne prawa, niekanoniczny adres, przepełnienie zakresu i różne adresy wirtualne dla tego samego obiektu w oknie przejścia.
+
+Nie zmieniano kodu i nie uruchamiano testów, kompilacji, CI ani QEMU. Jest to dalszy audyt statyczny; nowe tablice pozostają nieaktywne.
