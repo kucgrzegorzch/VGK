@@ -3074,3 +3074,165 @@ Rozdział opisuje stan istniejącego kodu i wymagania przyszłego podsystemu cza
 Obecny VGK nie ma jeszcze źródła czasu, zegara monotonicznego, sterownika timera ani planisty zadań. Procesor jest badany pod kątem części możliwości, ale nie są wykrywane i kalibrowane właściwości TSC. Jądro kończy zwykłą ścieżkę diagnostyczną w pętli `CLI; HLT`.
 
 Najbezpieczniejsza droga to najpierw zakończyć kontrakt aktywacji IDT i obsługi IRQ/APIC, następnie wdrożyć źródło czasu i timer, a dopiero później planistę. Nie zmieniono kodu, protokołu, ABI ani testów.
+
+
+## 40. Wejście/wyjście, magistrale i sterowniki urządzeń
+
+### 40.1. Zakres kontroli
+
+Sprawdzono aktualny spis plików repozytorium oraz:
+- `src/pci.c`, `include/vgk_pci.h`;
+- `boot/uefi/uefi_pci.c`, `boot/uefi/uefi_pci.h`;
+- `boot/uefi/uefi_services.h`, `boot/uefi/uefi_graphics.h`;
+- `boot/uefi/bootx64.c`;
+- `include/vgk_boot_info.h`;
+- `src/kernel_native.c`;
+- `src/acpi.c`, `include/vgk_acpi.h`;
+- `include/vgk_framebuffer.h`;
+- `src/interrupts.c`, `src/apic_mapping.c`;
+- `Makefile` oraz istniejące testy PCI, UEFI PCI i framebuffer.
+
+Kontrola obejmowała również spis całych katalogów `src/`, `include/`, `boot/uefi/` i `tests/` na badanym commicie. Nie znaleziono w nich odrębnych sterowników dysków, USB, klawiatury, myszy, sieci ani audio. Nie uruchamiano kompilacji, testów, CI, QEMU ani prób na sprzęcie.
+
+### 40.2. PCI — co rzeczywiście robi ładowacz UEFI
+
+`boot/uefi/uefi_pci.c` korzysta z protokołu UEFI PCI I/O. Ładowacz:
+1. wyszukuje uchwyty udostępniające protokół PCI I/O;
+2. odczytuje 16 słów 32-bitowych przestrzeni konfiguracyjnej, czyli początkowe 64 bajty;
+3. pobiera segment, magistralę, numer urządzenia i funkcji przez `GetLocation`;
+4. normalizuje identyfikatory producenta i urządzenia, rewizję, klasę, podklasę, interfejs programowania i typ nagłówka;
+5. odrzuca nieprawidłowe identyfikatory oraz funkcje o niedozwolonych wartościach BDF;
+6. zwalnia bufor uchwytów firmware.
+
+Enumeracja jest ograniczona do 128 wpisów. Rozróżnia pełną listę, przekroczenie pojemności, błąd usługi firmware i niekompletną enumerację. Niekompletna lista nie jest przedstawiana jako pełny spis. Testy jednostkowe obejmują m.in. dekodowanie identyfikatorów, lokalizację BDF, błędy odczytu, błędy `HandleProtocol`, przekroczenie pojemności i błąd zwalniania bufora.
+
+Jest to **inwentaryzacja funkcji PCI**, a nie sterownik urządzeń. Klasyfikator w `src/pci.c` przypisuje urządzeniom ogólne kategorie, takie jak pamięć masowa, sieć, obraz, multimedia, most lub USB. Nie uruchamia urządzenia i nie zapewnia obsługi jego funkcji.
+
+### 40.3. Granica między firmware a jądrem
+
+Ładowacz wykonuje enumerację PCI, gdy usługi UEFI są jeszcze dostępne. Do `VGK_BOOT_INFO` kopiuje wyłącznie znormalizowane rekordy identyfikacyjne. Uchwyty UEFI i wskaźniki protokołów nie są przekazywane do jądra.
+
+Po udanym `ExitBootServices` ładowacz przekazuje sterowanie do jądra. W badanym prefiksie usług nie ma kompletnego zestawu usług do dalszego korzystania z protokołów urządzeń, a w zwykłej ścieżce jądra nie znaleziono wywołań usług UEFI ani mechanizmu ponownego otwierania protokołu PCI.
+
+Jądro odczytuje flagi i raportuje, czy otrzymało inwentarz PCI, czy był on ograniczony albo niekompletny. Nie wykonuje na tej podstawie ponownej enumeracji ani nie komunikuje się z wykrytymi urządzeniami.
+
+Wniosek: obecny przepływ wykrywa część urządzeń przez firmware przed zakończeniem usług rozruchowych. Nie istnieje jeszcze niezależny, działający w jądrze podsystem PCI.
+
+### 40.4. Przestrzeń konfiguracyjna, BAR i dostęp do rejestrów
+
+W obecnym kodzie nie znaleziono implementacji jądrowego dostępu do PCI Configuration Space przez:
+- mechanizm konfiguracji PCI typu 1 (porty CF8/CFC);
+- PCI Express ECAM/MMCONFIG;
+- bazę adresową MCFG z ACPI.
+
+Odczyt pierwszych 64 bajtów przez UEFI PCI I/O nie jest implementacją tych mechanizmów w jądrze. Nie znaleziono także procedury sizingu BAR, przydzielania zasobów urządzeniom, walidacji i aktywowania BAR ani obsługi rozszerzonych możliwości PCI Express.
+
+Struktura protokołu UEFI PCI I/O zachowuje pozycje metod pamięci, portów i konfiguracji, ale badana implementacja korzysta z metody odczytu konfiguracji i lokalizacji. Nie wywołuje metod dostępu do obszarów pamięciowych, portowych ani DMA. Samo zachowanie układu ABI protokołu nie oznacza obsługi tych metod.
+
+Nie znaleziono implementacji MSI/MSI-X, routingu przerwań urządzeń PCI, włączania bus mastering ani zarządzania cyklem życia funkcji PCI.
+
+### 40.5. Porty I/O i komunikacja szeregowa
+
+W `src/kernel_native.c` istnieją instrukcje procesora `inb` i `outb`. W sprawdzonym kodzie są używane do inicjalizacji i obsługi portu szeregowego COM1:
+- konfiguracji rejestrów UART;
+- sprawdzania gotowości nadajnika;
+- wysyłania znaków diagnostycznych.
+
+Nie znaleziono ogólnego menedżera przestrzeni portów I/O, rejestru przydzielonych zakresów portów ani sterowników innych urządzeń korzystających z tych instrukcji. Obecność instrukcji wejścia/wyjścia nie oznacza, że VGK ma już obsługę klawiatury, kontrolera dysku lub innych urządzeń.
+
+### 40.6. MMIO, APIC i DMA
+
+Kod ACPI/MADT potrafi odczytać i zweryfikować informacje o adresach Local APIC i IOAPIC oraz przygotować plan mapowania ich stron MMIO. `src/apic_mapping.c` i ścieżka jądra przygotowują mapowania w nieaktywnych tablicach stron. Nie jest to jeszcze aktywny sterownik kontrolerów przerwań: nie znaleziono kompletnego programowania rejestrów APIC, routingu IRQ ani obsługi EOI w zwykłej ścieżce.
+
+Nie znaleziono ogólnego interfejsu mapowania rejestrów MMIO dla sterowników urządzeń, menedżera zasobów MMIO ani mechanizmu zapewniającego wyłączność zakresów BAR. Nie znaleziono implementacji DMA, mapowania buforów DMA, ograniczeń adresowych DMA, bus mastering ani sterownika IOMMU. Nie wolno uznawać samego przygotowania mapowań APIC za ogólną obsługę MMIO.
+
+### 40.7. Grafika i framebuffer
+
+Ładowacz UEFI pobiera protokół Graphics Output Protocol, odczytuje bieżący tryb i przekazuje adres, rozmiar, rozdzielczość, stride oraz obsługiwany format pikseli. Obecna ścieżka akceptuje formaty RGBX8 i BGRX8. Tryby bit-mask i BLT-only są odrzucane, jeśli nie mają osobnej obsługi.
+
+Jądro waliduje rozmiar i przygotowuje mapowanie framebufferu jako pamięci urządzenia z typem UC, jeśli właściwości PAT na to pozwalają. W razie braku wymaganej konfiguracji cache framebuffer jest pomijany.
+
+Nie znaleziono jednak w badanym jądrze kompletnego sterownika GPU, obsługi trybów karty graficznej, akceleracji, kolejek poleceń, pamięci VRAM ani procedur rysowania pikseli i powierzchni. Przekazany i zmapowany framebuffer oznacza dostęp do liniowego bufora obrazu, nie pełną obsługę karty graficznej. Nie należy też zakładać, że po `ExitBootServices` można dalej korzystać z metod UEFI GOP.
+
+### 40.8. Brakujące sterowniki i model urządzeń
+
+W aktualnym spisie źródeł nie znaleziono gotowych sterowników:
+- kontrolerów i urządzeń pamięci masowej (np. AHCI, NVMe);
+- kontrolerów USB (xHCI/EHCI) ani stosu USB;
+- klawiatury i myszy;
+- kart sieciowych i stosu sieciowego;
+- urządzeń audio;
+- kart graficznych jako urządzeń PCI;
+- kontrolerów I2C/SPI i pozostałych urządzeń peryferyjnych.
+
+Nie znaleziono również ogólnego modelu sterownika obejmującego rejestr urządzeń, dopasowanie sterownika do identyfikatora i klasy, przydział zasobów, obsługę przerwań, kolejki operacji, zarządzanie energią, odłączanie urządzeń ani hotplug.
+
+Nie oznacza to, że każdy z tych sterowników musi powstać jednocześnie. Każdy powinien być osobnym, ograniczonym etapem z jawnym zakresem obsługiwanych kontrolerów i wersji sprzętu.
+
+### 40.9. Wymagany kontrakt bezpiecznego dostępu do sprzętu
+
+Przed wdrożeniem sterowników należy ustanowić wspólne reguły:
+1. **Enumeracja:** odróżnienie wykrycia funkcji od potwierdzenia, że urządzenie jest obsługiwane.
+2. **Konfiguracja PCI:** jeden zweryfikowany mechanizm dostępu do konfiguracji, z kontrolą segmentu, magistrali, urządzenia, funkcji i zakresu rejestru.
+3. **Zasoby:** bezpieczny odczyt i przydział BAR, oddzielne zakresy MMIO i PIO, kontrola nakładania i własności.
+4. **Mapowanie:** mapowanie MMIO z właściwym typem pamięci, kontrolą szerokości adresu, wyrównania, rozmiaru i uprawnień.
+5. **DMA:** jawny kontrakt buforów, ograniczeń adresowych, spójności cache, własności i czasu życia; DMA pozostaje wyłączone, dopóki nie istnieje bezpieczna ścieżka.
+6. **Przerwania:** uruchamianie MSI/MSI-X lub przerwań liniowych dopiero po stabilnym IDT, kontrolerach APIC, routingu i EOI.
+7. **Sterowniki:** rejestr urządzeń, identyfikacja obsługiwanych modeli, inicjalizacja z kontrolą błędów i bezpieczne wycofanie.
+8. **Firmware:** żaden wskaźnik ani uchwyt usługi UEFI nie może być używany po `ExitBootServices`, chyba że osobny, jawny kontrakt dotyczy dozwolonych usług Runtime.
+9. **Hotplug i energia:** obsługa odłączania, ponownego wykrywania i stanów zasilania dopiero po wprowadzeniu odpowiednich mechanizmów synchronizacji i odzyskiwania.
+10. **Diagnostyka:** urządzenie nieobsługiwane, niekompletna enumeracja i błąd sterownika muszą być rozróżniane; awaria nie może być przedstawiana jako poprawna inicjalizacja.
+
+### 40.10. Zalecana kolejność wdrożenia
+
+1. Ustalić i przetestować jądrowy interfejs odczytu konfiguracji PCI, początkowo tylko do odczytu.
+2. Dodać walidację segmentów, BDF, zakresów rejestrów i identyfikacji funkcji.
+3. Opracować odczyt MCFG i ECAM albo jawnie ograniczony mechanizm zgodny z obsługiwanymi platformami; nie zakładać istnienia MCFG.
+4. Dodać bezpieczne rozpoznawanie BAR bez włączania urządzeń i bez zapisywania do rejestrów konfiguracyjnych.
+5. Wprowadzić rejestr zasobów MMIO/PIO i reguły mapowania.
+6. Ustanowić kontrakt DMA/IOMMU przed włączeniem bus mastering.
+7. Zakończyć podstawową obsługę IDT/APIC/IRQ/EOI, zanim sterowniki zaczną korzystać z przerwań.
+8. Wdrożyć jeden ograniczony sterownik urządzenia jako wzorzec, wraz z testami izolacji błędów.
+9. Dopiero potem rozwijać USB, pamięć masową, wejście, sieć, audio i grafikę jako oddzielne sterowniki.
+10. Hotplug, zarządzanie energią i obsługę wielu kontrolerów wprowadzać w osobnych etapach.
+
+Pierwszy etap implementacyjny powinien być ograniczony do bezpiecznego odczytu konfiguracji PCI i niezależnych testów. Nie powinien jeszcze aktywować urządzeń, zmieniać BAR, włączać bus mastering, uruchamiać DMA ani włączać przerwań.
+
+### 40.11. Wymagane testy
+
+Testy przyszłego podsystemu powinny obejmować:
+- prawidłowe i nieprawidłowe identyfikatory PCI oraz wszystkie granice BDF;
+- wiele segmentów PCI i granice zakresów magistral;
+- niekompletną enumerację, duplikaty, błędy firmware i przekroczenie pojemności;
+- odczyt konfiguracji bez niezamierzonych zapisów;
+- nieobecne urządzenie, błędne wartości i odczyty poza dozwolonym zakresem;
+- MCFG nieobecne, niepoprawne, nakładające się lub wskazujące poza mapą pamięci;
+- BAR o różnych typach, szerokościach i rozmiarach, w tym przepełnienia i nakładanie zakresów;
+- odmowę mapowania RAM jako MMIO i kontrolę właściwego typu cache;
+- DMA z błędnymi adresami, długościami, wyrównaniem i cyklem życia bufora;
+- urządzenie bez MSI/MSI-X, błędny routing IRQ, spurious i powtórzone przerwania;
+- błąd inicjalizacji sterownika, brak zasobów i bezpieczne wycofanie;
+- odłączenie urządzenia i hotplug, jeśli zostaną wdrożone;
+- oddzielenie testów symulowanych od wyników na rzeczywistym sprzęcie.
+
+### 40.12. Kontrola zgodności dokumentacyjnej
+
+**Dokumenty odniesienia:** `docs/GLÓWNE_ZAŁOŻENIA_SYSTEMOWE.md` oraz `docs/governance/REJESTR_DOKUMENTOW_NADRZEDNYCH.md`.
+
+Kontrola obejmuje cały dostępny dokument nadrzędny, w tym reguły nadrzędności i ochrony dokumentu, bezpieczeństwa zmian, rozdzielenia wymagań od implementacji i testów, niezależnej architektury VGK, obsługi sprzętu, inwentaryzacji urządzeń, jawnego oznaczania niekompletności, ochrony pamięci, przerwań, stabilności oraz polityki aktualizacji. Odtworzone redakcyjnie punkty 1–59 traktuje się jako materiał roboczy, nie jako potwierdzone dosłowne brzmienie oryginalnych punktów.
+
+**Obszary merytorycznie powiązane:** niezależność własnego jądra i mechanizmu uruchamiania; bezpieczna obsługa urządzeń; inwentaryzacja sprzętu; jawne oznaczanie niekompletności; ochrona pamięci i zasobów; obsługa przerwań; stabilność oraz kontrolowane działania systemowe.
+
+**Punkty potwierdzone:** nie zmieniono treści ani statusu punktów 60, 61 i 65. Nie przypisuje się numerów z aneksu rekonstrukcyjnego 1–59 jako potwierdzonych numerów oryginalnych. W szczególności robocze zagadnienia obsługi urządzeń i inwentaryzacji nie są przedstawiane jako literalne cytaty z pierwotnej listy.
+
+**Punkty i zasady nietknięte:** nie zmieniono wymagań dotyczących IOS, własności i ciągłości projektu, identyfikacji wizualnej, oficjalnych wydań, aktualizacji, odzyskiwania dostępu ani procesu zatwierdzania. Nie zmieniono protokołu startowego, ABI, kodu jądra ani zachowania sprzętu.
+
+**Wynik:** rozdział dokumentuje ograniczenia istniejącej implementacji i wymagania dla przyszłych sterowników. Nie wprowadza zależności od obcego jądra, nie osłabia ochrony pamięci ani zasad fail-closed. Nie deklaruje obsługi urządzeń, której kod nie realizuje. Zgodność opisu nie jest dowodem działania sprzętu.
+
+### 40.13. Wniosek
+
+VGK potrafi obecnie uzyskać od UEFI ograniczony spis funkcji PCI, sklasyfikować ich podstawowe identyfikatory, przekazać je do jądra i przygotować mapowanie framebufferu oraz wybranych zakresów APIC w nieaktywnych tablicach stron. Jądro korzysta z portów I/O w ograniczonym zakresie obsługi COM1.
+
+Nie ma jeszcze jądrowego sterownika PCI, dostępu do PCI Configuration Space przez ECAM/mechanizm 1, obsługi BAR, DMA/IOMMU, ogólnego menedżera MMIO/PIO, modelu sterowników ani sterowników urządzeń pamięci masowej, USB, wejścia, sieci, audio i GPU. Nie ma też potwierdzonej obsługi hotplug.
+
+Najbardziej racjonalnym następnym krokiem nie jest równoczesne tworzenie wielu sterowników. Należy najpierw zbudować mały, testowalny i tylko do odczytu fundament PCI, a potem dopiero rozszerzać go o zasoby i pojedyncze sterowniki. Rozdział 40 jest audytem dokumentacyjnym; nie zmieniono kodu, protokołu, ABI ani testów.
