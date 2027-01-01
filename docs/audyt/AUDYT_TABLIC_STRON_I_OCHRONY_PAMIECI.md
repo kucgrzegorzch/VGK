@@ -2657,3 +2657,119 @@ Rozdział opisuje aktualny zakres parsera i wymagania przyszłego rozszerzenia. 
 Aktualny parser ACPI jest celowo ograniczony do wykrywania i parsowania MADT. Katalog RSDT/XSDT kontroluje nagłówki wskazanych tabel, ale poza MADT nie wykonuje pełnej walidacji ich sum kontrolnych ani nie publikuje zweryfikowanych referencji. FADT, DSDT, SSDT i AML nie mają w przejrzanym interfejsie osobnego kontraktu obsługi.
 
 Najbezpieczniejszym kolejnym krokiem jest zaprojektowanie ograniczonego katalogu tabel i walidatora FADT, a dopiero później decyzja, czy VGK potrzebuje jakiegokolwiek podzbioru AML. Pamięć ACPI Reclaim pozostaje zarezerwowana. Nie zmieniono kodu, protokołu, ABI ani testów.
+
+
+## 37. Zarządzanie zasilaniem i resetem platformy — granice ACPI, UEFI i jądra
+
+### 37.1. Zakres kontroli
+
+Sprawdzono aktualny stan gałęzi `docs/pci-audit-followup` w repozytorium VGK, w szczególności:
+- `include/vgk_acpi.h` i `src/acpi.c`;
+- `src/kernel_native.c`;
+- `boot/uefi/uefi_services.h` i `boot/uefi/bootx64.c`;
+- `include/vgk_boot_info.h`;
+- `src/apic_mapping.c` i `include/vgk_apic_mapping.h`;
+- listę plików repozytorium oraz reguły budowania w `Makefile`.
+
+Wyszukiwanie objęło funkcje i nazwy związane z FADT/FACP, PM1, rejestrem resetu ACPI, portami I/O resetu, UEFI ResetSystem, wyłączeniem i restartem. Jest to kontrola kodu i deklaracji interfejsów, nie próba sterowania sprzętem.
+
+### 37.2. Obecny zakres UEFI
+
+W `boot/uefi/uefi_services.h` VGK definiuje ograniczony prefiks Boot Services, potrzebny między innymi do alokacji stron, pobierania mapy pamięci, obsługi protokołów i `ExitBootServices`.
+
+W przejrzanej definicji nie ma interfejsu UEFI Runtime Services ani wskaźnika do funkcji `ResetSystem`. W `boot/uefi/bootx64.c` nie znaleziono wywołania tej funkcji.
+
+Wniosek: nie ma podstaw, aby uznać, że obecny program startowy VGK udostępnia jądru lub użytkownikowi sprawdzony mechanizm restartu przez UEFI. Sam fakt, że firmware może implementować Runtime Services, nie oznacza, że VGK zachowuje ich wskaźniki i używa ich zgodnie z kontraktem po zakończeniu Boot Services.
+
+### 37.3. Obecny zakres jądra
+
+W `src/kernel_native.c` istnieją funkcje `outb` i `inb`, wykorzystywane przez obsługę portu szeregowego COM1. Ich istnienie nie jest ogólnym sterownikiem ACPI ani zgodą na zapis do dowolnych portów platformy.
+
+W tym pliku obsługa ACPI służy do:
+- walidacji RSDP;
+- odnalezienia i parsowania MADT;
+- sprawdzenia danych topologii APIC;
+- przygotowania planu mapowania okien MMIO kontrolerów przerwań;
+- diagnostyki adresów kontrolerów.
+
+Nie znaleziono kodu odczytującego i walidującego FADT w celu sterowania zasilaniem, interpretującego rejestry PM1, obsługującego blok kontroli ACPI ani wykonującego reset przez rejestr wskazany przez FADT.
+
+W repozytorium nie znaleziono osobnego modułu zarządzania energią, sterownika ACPI power management ani publicznego interfejsu poleceń wyłączania i restartu.
+
+### 37.4. Dlaczego nie wolno utożsamiać APIC z zarządzaniem energią
+
+MADT opisuje topologię kontrolerów przerwań i ich adresy. APIC służy do dostarczania i kierowania przerwaniami. Nie zastępuje FADT ani mechanizmów kontroli zasilania platformy.
+
+Przygotowany plan mapowania Local APIC/IOAPIC nie daje prawa do:
+- zapisu do rejestrów PM1;
+- wykonania sekwencji wyłączenia zasilania;
+- uruchomienia resetu platformy;
+- zmiany stanów uśpienia;
+- odczytu lub zapisu rejestrów, których opis i dostępność nie zostały zweryfikowane.
+
+Nie należy również zakładać, że każda maszyna ma klasyczny zestaw rejestrów PM1. FADT może opisywać różne modele sprzętowe, w tym platformę z interfejsem Hardware Reduced ACPI. Przyszły sterownik musi rozpoznawać właściwy model zamiast wykonywać stałe operacje na uniwersalnie założonych portach.
+
+### 37.5. Wymagania dla przyszłego walidatora FADT i sterownika
+
+Przed pierwszym zapisem do sprzętu potrzebne będą co najmniej:
+1. pełna walidacja FADT: sygnatura, długość, rewizja, checksum, zakres fizyczny, typ pamięci i kompletność odczytu;
+2. bezpieczne odczytywanie tylko pól obecnych w danej rewizji;
+3. jawne rozpoznanie flag Hardware Reduced ACPI i odmowa użycia klasycznych rejestrów PM1, jeśli nie mają zastosowania;
+4. walidacja opisów Generic Address Structure (GAS): przestrzeń adresowa, szerokość, przesunięcie bitowe, dostępna długość i wyrównanie;
+5. odróżnienie przestrzeni System I/O od System Memory oraz odrzucanie nieobsługiwanych przestrzeni;
+6. sprawdzenie, czy zakres rejestru jest dozwolony przez mapę pamięci i czy mapowanie MMIO nie tworzy konfliktującego aliasu;
+7. osobna walidacja pól kontroli uśpienia, bloków PM1 i rejestru resetu;
+8. jawna polityka dla nieobsługiwanych, niekompletnych lub sprzecznych danych firmware — bez zapisu i bez raportowania powodzenia;
+9. ograniczony interfejs sterownika, który nie pozwala zwykłemu kodowi przekazywać dowolnego portu lub adresu fizycznego do instrukcji I/O;
+10. ścieżka diagnostyczna, która rozróżnia „funkcja nieobsługiwana”, „dane firmware niepoprawne”, „sprzęt nie potwierdził operacji” i „operacja zakończona”.
+
+Nie należy implementować jednego uniwersalnego zapisu do portu PM1 ani jednej stałej wartości resetu dla wszystkich komputerów.
+
+### 37.6. Bezpieczna kolejność przyszłego wdrożenia
+
+Zalecana kolejność:
+1. katalog i walidator FADT bez zapisu do urządzeń;
+2. testy syntetycznych FADT dla różnych rewizji i modeli platform;
+3. parser oraz walidator GAS;
+4. osobny plan dostępu do rejestrów, bez wykonywania operacji;
+5. testy mapowania i kontroli uprawnień;
+6. sterownik tylko dla jawnie obsługiwanego modelu platformy;
+7. oddzielne wdrożenie restartu i wyłączenia, z bezpiecznym zachowaniem przy braku wsparcia;
+8. dopiero po testach emulowanych i przeglądzie — próby na fizycznym sprzęcie.
+
+Wyłączenie i restart muszą być osobnymi operacjami. Restart nie może być traktowany jako zastępczy sposób wyłączenia, a nieudana operacja nie może być raportowana jako sukces.
+
+### 37.7. Wymagane testy
+
+Testy walidatora i planowania powinny obejmować:
+- FADT brakujący, zduplikowany, ucięty, z błędną sygnaturą i błędną sumą;
+- rewizje i długości, które nie zawierają pól rozszerzonych;
+- adresy zerowe, przepełnione, poza fizyczną szerokością CPU i wskazujące niedozwolone typy pamięci;
+- GAS z nieobsługiwaną przestrzenią, szerokością zero, nadmierną szerokością, niepoprawnym przesunięciem i niewłaściwym wyrównaniem;
+- klasyczny model PM1 oraz Hardware Reduced ACPI;
+- brak i sprzeczność pól resetu;
+- zakres rejestru przecinający lukę mapy firmware;
+- odmowę zapisu przy nieznanym modelu platformy;
+- brak przypadkowego dostępu do portów COM1 i innych niepowiązanych urządzeń;
+- symulację błędu operacji i potwierdzenia jej wyniku;
+- dowód, że parser i plan nie wykonują operacji sprzętowych.
+
+Testy muszą używać kontrolowanego środowiska lub atrap dostępu do sprzętu. Nie wolno testować wyłączania prawdziwej maszyny w zwykłym teście jednostkowym.
+
+### 37.8. Kontrola zgodności dokumentacyjnej
+
+**Dokumenty odniesienia:** `docs/GLÓWNE_ZAŁOŻENIA_SYSTEMOWE.md` oraz `docs/governance/REJESTR_DOKUMENTOW_NADRZEDNYCH.md`.
+
+Rozdział dokumentuje stan kodu i wymagania przyszłego sterownika. Nie dodaje jeszcze obsługi zasilania, nie zmienia ABI, protokołu startowego, mapy pamięci, konfiguracji APIC ani zasad nadrzędnych.
+
+**Punkty merytorycznie powiązane:** bezpieczny start, kontrolowany dostęp do sprzętu, integralność danych firmware, ochrona pamięci i jawna autoryzacja operacji systemowych.
+
+**Numery punktów:** nie przypisuje się numerów z aneksu rekonstrukcyjnego 1–59 jako potwierdzonych numerów oryginalnych. Potwierdzone punkty 60, 61 i 65 nie są zmieniane.
+
+**Wynik:** dokumentacyjny audyt nie wprowadza konfliktu z zasadą fail-closed. Sterowanie zasilaniem i resetem pozostaje funkcją niezaimplementowaną; nie deklaruje się zgodności sprzętowej ani gotowości do użycia.
+
+### 37.9. Wniosek
+
+Aktualny VGK potrafi przygotować i walidować wybrane mapowania APIC, ale nie ma jeszcze sprawdzonego sterownika ACPI do zarządzania zasilaniem ani jawnego interfejsu restartu i wyłączenia. Prefiks UEFI Boot Services nie obejmuje Runtime Services/ResetSystem. Porty I/O obecne w jądrze są używane do komunikacji szeregowej, a nie do zarządzania energią.
+
+Kolejny właściwy etap to pełna walidacja FADT i plan dostępu do rejestrów bez zapisu. Dopiero po testach i zatwierdzeniu osobno można wdrażać kontrolowane operacje zasilania. Nie zmieniono kodu, protokołu, ABI ani testów.
