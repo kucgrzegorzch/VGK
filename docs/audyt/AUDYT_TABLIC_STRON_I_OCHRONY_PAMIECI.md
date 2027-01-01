@@ -1169,3 +1169,176 @@ Zmiana rozwija wyłącznie dokumentację audytu i opisuje przyszłe testy odporn
 
 **Wynik:** w zakresie tej zmiany nie wprowadzono konfliktu z udokumentowanymi ograniczeniami projektu. Pełna zgodność systemu z całym dokumentem głównym pozostaje niepotwierdzona.
 
+## 28. Kontrakt kodów błędów i raportowania niezależnego czytnika
+
+### 28.1. Oddzielenie wyników buildera od wyników czytnika
+
+Aktualny interfejs `include/vgk_paging.h` definiuje wynik operacji buildera `VGK_PAGING_RESULT`: OK, INVALID_ARGUMENT, BAD_ADDRESS, UNSUPPORTED, NO_MEMORY i ALREADY_MAPPED. Są to wyniki tworzenia lub modyfikowania nieaktywnego zestawu tablic. Nie opisują wszystkich możliwych błędów odczytu i walidacji istniejących wpisów.
+
+Przyszły niezależny czytnik musi mieć osobną przestrzeń kodów wynikowych. Nie wolno:
+- zmieniać znaczenia istniejących wartości `VGK_PAGING_RESULT`;
+- używać ogólnego `VGK_PAGING_UNSUPPORTED` jako zamiennika każdego błędu czytnika;
+- uznawać `VGK_PAGING_OK` za dowód, że wynikowe tablice są poprawne;
+- uzależniać niezależnego czytnika od prywatnych funkcji lub wewnętrznych statusów buildera.
+
+Wartości i nazwy poniżej są projektem kontraktu. Nie są jeszcze typem C ani gotowym API.
+
+### 28.2. Zasady kodowania błędów
+
+Każdy wynik walidacji ma zawierać:
+1. ogólny rezultat: PASS, FAIL albo NIEZWERYFIKOWANY;
+2. stabilny kod przyczyny z poniższego katalogu;
+3. etap kontroli: konfiguracja, manifest, korzeń, struktura, translacja, prawa, aliasy lub porównanie korzeni;
+4. poziom tablicy: brak poziomu, PML4, PDPT, PD albo PT;
+5. identyfikator korzenia i obiektu, jeśli są znane;
+6. badany adres wirtualny oraz oczekiwany i rzeczywisty adres fizyczny, jeżeli ich odczyt był bezpieczny;
+7. numer strony w zakresie obiektu albo indeks elementu manifestu;
+8. krótki opis oczekiwania i zaobserwowanego stanu.
+
+Kod błędu ma być stabilnym identyfikatorem maszynowym. Tekst opisu może być tłumaczony na język użytkownika, ale nie może być jedynym nośnikiem znaczenia błędu.
+
+### 28.3. Katalog kodów błędów — warunki wejściowe i resolver
+
+| Kod projektowy | Znaczenie | Kiedy zgłosić |
+|---|---|---|
+| CFG-001 | Nieprawidłowa konfiguracja walidacji | Brak wymaganych parametrów lub sprzeczna konfiguracja |
+| CFG-002 | Nieznana szerokość adresu fizycznego | Brak wiarygodnego MAXPHYADDR |
+| CFG-003 | Brak potwierdzenia obsługi NX | Nie wiadomo, czy CPU obsługuje NX |
+| CFG-004 | Brak potwierdzenia aktywnego NXE | Nie można potwierdzić EFER.NXE, a wynik ma oceniać ochronę NX |
+| CFG-005 | Nieobsługiwany format tablic | Format wykracza poza jawny kontrakt czytnika |
+| RES-001 | Nieprawidłowy adres korzenia | Korzeń nie jest wyrównany lub ma niedozwolony adres |
+| RES-002 | Korzeń poza dozwolonym obszarem | Cała strona korzenia nie należy do zatwierdzonego zakresu |
+| RES-003 | Resolver nie znalazł strony | Brak odwzorowania adresu fizycznego na stronę testową |
+| RES-004 | Resolver zwrócił niepełny zakres | Nie można bezpiecznie uzyskać całych 4096 bajtów |
+| RES-005 | Niespójny resolver | Ten sam adres fizyczny daje sprzeczne wyniki w ramach jednego przebiegu |
+
+Brak danych o CPU lub resolverze nie może być przedstawiany jako poprawność mapowania. Jeżeli nie da się rozstrzygnąć warunku zależnego od NXE lub MAXPHYADDR, wynik całej zależnej kontroli ma być NIEZWERYFIKOWANY, chyba że stwierdzono już niezależny, jednoznaczny błąd.
+
+### 28.4. Katalog kodów błędów — struktura tablic
+
+| Kod projektowy | Znaczenie | Kiedy zgłosić |
+|---|---|---|
+| STR-001 | Brak wpisu Present | Wymagany wpis poziomu nie jest obecny |
+| STR-002 | Błędne wyrównanie strony tablicy | Adres następnej tablicy nie jest wyrównany do 4 KiB |
+| STR-003 | Adres tablicy poza pulą | Strona nie mieści się w zatwierdzonym obszarze |
+| STR-004 | Niedozwolony bit wpisu | Wpis ustawia flagę nieobjętą kontraktem |
+| STR-005 | Bit zarezerwowany ustawiony | Wpis narusza ograniczenia architektury lub wykrytej szerokości |
+| STR-006 | Adres fizyczny przekracza MAXPHYADDR | Ustawione są niedozwolone bity adresu |
+| STR-007 | Nieobsługiwany duży wpis | PS ustawiono w miejscu, w którym kontrakt wymaga tablicy niższego poziomu |
+| STR-008 | Cykl w ścieżce tablic | Przejście wraca do strony będącej przodkiem bieżącej ścieżki |
+| STR-009 | Niezgodny poziom współdzielonej tablicy | Ta sama strona jest interpretowana w sposób sprzeczny z poziomem grafu |
+| STR-010 | Nieprawidłowy indeks wpisu | Indeks nie mieści się w 512 wpisach strony |
+| STR-011 | Niebezpieczny lub niekompletny odczyt strony | Nie można odczytać całej strony w granicach resolvera |
+| STR-012 | Uszkodzona struktura osiągalnego wpisu | Skan strukturalny wykrył wpis sprzeczny z formatem |
+
+Współdzielenie strony tablic przez różne gałęzie nie powinno samo w sobie powodować STR-008. Kod cyklu dotyczy powrotu do przodka bieżącej ścieżki. Zasady dopuszczania współdzielenia między gałęziami i kod STR-009 wymagają jawnego kontraktu.
+
+### 28.5. Katalog kodów błędów — zakres, translacja i prawa
+
+| Kod projektowy | Znaczenie | Kiedy zgłosić |
+|---|---|---|
+| RNG-001 | Niekanoniczny adres wirtualny | Adres nie jest kanoniczny dla obsługiwanego trybu |
+| RNG-002 | Przepełnienie zakresu | Obliczenie końca zakresu przekracza typ |
+| RNG-003 | Pusty zakres | Długość obiektu wynosi zero |
+| RNG-004 | Brak strony w zakresie | Nie ma mapowania jednej z wymaganych stron |
+| RNG-005 | Nieciągłość zakresu | Zakres wymagający ciągłości zawiera lukę |
+| MAP-001 | Niezgodny adres fizyczny | Translacja nie wskazuje oczekiwanej strony |
+| MAP-002 | Nieprawidłowa translacja | Nie można wyznaczyć poprawnego wyniku przejścia |
+| MAP-003 | Sprzeczne mapowania korzeni | Korzenie nie spełniają wspólnego manifestu |
+| PER-001 | Brak wymaganego zapisu | Obiekt RW jest efektywnie tylko do odczytu |
+| PER-002 | Nadmiarowe prawo zapisu | Obiekt RO jest efektywnie zapisywalny |
+| PER-003 | Brak wymaganej ochrony NX | Dane wymagające NX są wykonywalne |
+| PER-004 | Wykonanie zablokowane | Kod wymagający wykonania ma efektywne NX |
+| PER-005 | Naruszenie W^X | Strona jest jednocześnie zapisywalna i wykonywalna |
+| PER-006 | Niedozwolony dostęp użytkownika | U/S dopuszcza dostęp użytkownika do obiektu supervisor-only |
+| PER-007 | Nie można potwierdzić ochrony NX | Stan NXE lub obsługa NX nie są potwierdzone |
+| PER-008 | Prawa efektywne niezgodne z manifestem | Łączne prawa całej ścieżki różnią się od wymaganych |
+
+Kody PER-001–PER-008 muszą opisywać prawa efektywne całej ścieżki. Nie wolno zgłaszać poprawności tylko na podstawie flag liścia PT. Jeżeli jednocześnie występuje brak Present, czytnik najpierw zgłasza błąd strukturalny i nie wylicza praw dla nieistniejącego mapowania.
+
+### 28.6. Katalog kodów błędów — manifest, aliasy i raport
+
+| Kod projektowy | Znaczenie | Kiedy zgłosić |
+|---|---|---|
+| MAN-001 | Brak wymaganego obiektu | Manifest pomija obiekt niezbędny do przejścia |
+| MAN-002 | Niekompletny wpis manifestu | Brakuje nazwy, zakresu lub wymaganych praw |
+| MAN-003 | Duplikat wpisu | Identyfikator obiektu występuje więcej niż raz w niedozwolony sposób |
+| MAN-004 | Konflikt wpisów manifestu | Duplikaty lub nakładające się opisy są sprzeczne |
+| MAN-005 | Niewiarygodne źródło zakresu | Adresy nie pochodzą z zatwierdzonego źródła builda |
+| MAN-006 | Nieprawidłowe wymagane prawa | Manifest zawiera niedozwoloną kombinację praw |
+| ALS-001 | Konflikt praw aliasu fizycznego | Ta sama strona ma sprzeczne prawa przez różne aliasy |
+| ALS-002 | Konflikt W^X przez alias | Jeden alias pozwala pisać, a inny wykonywać |
+| ALS-003 | Konflikt atrybutów pamięci aliasu | Aliasy mają sprzeczne atrybuty cache lub klasy pamięci |
+| ALS-004 | Alias poza dozwolonym zakresem | Wykryto alias nieobjęty zatwierdzonym opisem |
+| CMP-001 | Brak wyniku dla korzenia | Jeden z wymaganych korzeni nie został zweryfikowany |
+| CMP-002 | Niezgodność obiektu między korzeniami | Jeden z korzeni nie spełnia manifestu |
+| RPT-001 | Niekompletny raport | Brakuje wymaganych pól diagnostycznych |
+| RPT-002 | Sprzeczny status raportu | Raport oznacza PASS mimo błędu lub braku wymaganych danych |
+
+Lista jest katalogiem identyfikatorów projektowych, nie gotową numeracją ABI. Przed implementacją należy zatwierdzić dokładną listę, reguły rozszerzeń i sposób zachowania zgodności wstecznej.
+
+### 28.7. Priorytet błędów i bezpieczne zakończenie
+
+Czytnik powinien stosować następującą kolejność zależności:
+1. sprawdzenie parametrów i konfiguracji;
+2. sprawdzenie korzenia i dostępności strony przez resolver;
+3. sprawdzenie wpisu bieżącego poziomu przed użyciem jego adresu;
+4. dopiero potem rozwiązanie adresu i odczyt następnej strony;
+5. po uzyskaniu kompletnej ścieżki — obliczenie translacji i praw efektywnych;
+6. na końcu — porównanie z manifestem i innymi korzeniami.
+
+Nie należy ustanawiać jednej globalnej kolejności wszystkich kodów, jeżeli błędy są niezależne. Należy natomiast zagwarantować, że błąd bezpieczeństwa odczytu zatrzymuje dalsze dereferencje. Raport może zawierać dodatkowe błędy znalezione w innych, bezpiecznie dostępnych gałęziach, ale nie może kontynuować przez uszkodzony wskaźnik.
+
+Jeżeli walidacja strukturalna i manifestowa są oddzielnymi etapami, raport powinien zachować oba wyniki. PASS dla manifestu nie może maskować FAIL struktury; PASS struktury nie może maskować brakującego obiektu.
+
+### 28.8. Format pojedynczego raportu
+
+Każdy raport powinien zawierać co najmniej następujące pola logiczne:
+- identyfikator przebiegu;
+- wersję kontraktu czytnika;
+- źródło korzenia: model testowy, builder VGK lub rzeczywiste źródło firmware;
+- status źródła: dostępny, modelowy, niedostępny lub niezweryfikowany;
+- identyfikator obiektu i zakres wirtualny;
+- oczekiwane prawa oraz rzeczywiste prawa efektywne, jeżeli zostały bezpiecznie obliczone;
+- oczekiwany i rzeczywisty adres fizyczny, jeżeli są znane;
+- poziom tablicy i indeks wpisu;
+- kod błędu oraz krótki opis;
+- status PASS/FAIL/NIEZWERYFIKOWANY;
+- informację, czy wynik pochodzi z testu pozytywnego, negatywnego, manifestu, czy porównania korzeni.
+
+Adresy fizyczne i wirtualne w raporcie muszą być wartościami z kontrolowanego środowiska testowego. Nie należy dołączać nieograniczonego zrzutu pamięci ani zawartości stron tablic. Raport ma wskazywać lokalizację problemu, nie publikować niepotrzebnych danych pamięci.
+
+### 28.9. Reguły statusu całego przebiegu
+
+Status całego przebiegu ustala się następująco:
+- **FAIL**, jeśli co najmniej jeden wymagany warunek został jednoznacznie naruszony;
+- **NIEZWERYFIKOWANY**, jeśli nie stwierdzono FAIL, ale brakuje choć jednego wymaganego źródła, konfiguracji lub wyniku;
+- **PASS**, wyłącznie gdy wszystkie wymagane kontrole zakończyły się powodzeniem, wszystkie wymagane obiekty i korzenie zostały sprawdzone, a żaden warunek nie pozostał nierozstrzygnięty.
+
+FAIL ma pierwszeństwo przed NIEZWERYFIKOWANY, ponieważ znany błąd nie może zostać ukryty przez brak innych danych. W raporcie należy mimo to pokazać także braki weryfikacji.
+
+### 28.10. Kryteria akceptacji kontraktu raportowania
+
+Kontrakt będzie gotowy do implementacji, gdy:
+- kody buildera i czytnika są odrębne;
+- każdy kod ma stabilne znaczenie i warunek użycia;
+- błąd resolvera zatrzymuje dereferencję;
+- brak danych CPU lub firmware nie jest raportowany jako PASS;
+- prawa są raportowane jako efektywne prawa całej ścieżki;
+- raport odróżnia modelowy korzeń od rzeczywistego korzenia firmware;
+- PASS, FAIL i NIEZWERYFIKOWANY są wyliczane według reguł z 28.9;
+- raport wskazuje obiekt, zakres, korzeń, poziom i przyczynę;
+- testy rozdzielają błąd czytnika od błędu wejściowego i błędu manifestu.
+
+**Status:** projekt katalogu kodów i formatu raportu; nie zaimplementowano API, nie dodano kodu ani testów. Nie uruchamiano kompilacji, testów, CI, QEMU ani prób na sprzęcie. CR3 pozostaje poza zakresem tej zmiany.
+
+### 28.11. Kontrola zgodności dokumentacyjnej
+
+Rozdział porządkuje przyszłe raportowanie błędów i nie zmienia zachowania buildera ani jądra. Zachowuje dotychczasowe kody `VGK_PAGING_RESULT` bez zmiany ich znaczenia i wymaga niezależnej przestrzeni kodów dla czytnika. Nie przyznaje statusu PASS żadnemu nieuruchomionemu testowi i nie upoważnia do aktywacji tablic.
+
+**Punkty merytorycznie powiązane:** roboczo bezpieczeństwo pamięci, walidacja wejścia przed użyciem, integralność struktur, kontrola uprawnień, diagnostyka i bezpieczne odrzucanie błędnych operacji. Numery aneksu rekonstrukcyjnego 1–59 nie są przedstawiane jako potwierdzone oryginalne numery punktów nadrzędnych.
+
+**Punkty niezmieniane:** rozdział nie zmienia zatwierdzonych zakresów punktów 60, 61 i 65 ani pozostałych wymagań dokumentu głównego. Nie deklaruje pełnej zgodności całej implementacji VGK z dokumentem nadrzędnym.
+
+**Wynik:** w granicach tej zmiany dokumentacyjnej nie stwierdzono konfliktu z udokumentowanym ograniczeniem nieaktywnego CR3. Pełna zgodność systemu pozostaje niepotwierdzona.
+
