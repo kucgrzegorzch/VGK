@@ -2396,3 +2396,143 @@ Rozdział opisuje stan obecny i braki dowodowe. Nie zmienia zasad nadrzędnych, 
 Wczesny alokator ma konkretne zabezpieczenia: korzysta wyłącznie z obszarów USABLE, pomija niską pamięć, wyłącza znane obiekty startowe, pilnuje dokładnego zwalniania i scala sąsiednie wolne zakresy. Testy źródłowe obejmują istotne scenariusze rezerwacji puli i obsługi fragmentacji.
 
 Nie jest to jednak jeszcze wspólny system zarządzania własnością wszystkich fizycznych zakresów. Najważniejsze dalsze zadania to niezależna kontrola kompletności rezerw, pełniejsze testy wszystkich obiektów startowych i synchronizacja przed uruchomieniem wielu rdzeni. Nie zmieniono kodu, protokołu, ABI ani testów.
+
+
+## 35. ACPI — czas życia RSDP, RSDT/XSDT, tabel i pamięci ACPI Reclaim
+
+### 35.1. Zakres kontroli
+
+Przejrzano:
+- `boot/uefi/bootx64.c` — wykrywanie RSDP, walidację, przekazanie adresu i końcową mapę UEFI;
+- `boot/uefi/uefi_memory_map.c` — normalizację typów pamięci firmware;
+- `include/vgk_boot_info.h` — pola protokołu startowego i flagę ACPI;
+- `include/vgk_acpi.h` oraz `src/acpi.c` — walidację RSDP, wyszukiwanie RSDT/XSDT, odczyt SDT i parsowanie MADT;
+- `src/memory.c` — rezerwowanie stron RSDP i zasady budowy listy wolnej pamięci;
+- `tests/test_acpi.c` i `tests/test_acpi_madt.c` — zapisane scenariusze testowe.
+
+To przegląd statyczny. Testów nie uruchamiano.
+
+### 35.2. Jak ładowacz znajduje i przekazuje RSDP
+
+W `boot/uefi/bootx64.c` ładowacz:
+1. przegląda `EFI_CONFIGURATION_TABLE`;
+2. preferuje wpis z GUID ACPI 2.0;
+3. zapamiętuje pierwszy poprawny wpis ACPI 1.0 jako rezerwowy;
+4. sprawdza sygnaturę `RSD PTR `, sumę kontrolną pierwszych 20 bajtów, a dla wersji 2+ długość i rozszerzoną sumę kontrolną;
+5. zapisuje adres fizyczny wskazanego obiektu w `boot_info.acpi_rsdp_address` i ustawia `VGK_BOOT_FLAG_ACPI`.
+
+Ładowacz nie kopiuje całej tabeli RSDP do własnego bufora. Przekazuje jej adres fizyczny. Weryfikacja wykonywana przy przejęciu kontroli przez jądro ponownie sprawdza RSDP względem znormalizowanej mapy i szerokości adresu fizycznego CPU.
+
+Wniosek: adres RSDP jest elementem kontraktu przekazania, a nie wskaźnikiem do struktury UEFI, którą wolno dalej obsługiwać przez usługi firmware. Po `ExitBootServices` jądro musi korzystać z własnego mapowania i czytnika pamięci fizycznej.
+
+### 35.3. Typy pamięci dopuszczane do odczytu ACPI
+
+`src/acpi.c` dopuszcza do odczytu tabel ACPI zakresy typu:
+- `VGK_MEMORY_ACPI_RECLAIM`;
+- `VGK_MEMORY_ACPI_NVS`;
+- `VGK_MEMORY_FIRMWARE`.
+
+Odrzuca zwykłe `VGK_MEMORY_USABLE`, `VGK_MEMORY_RESERVED`, `VGK_MEMORY_MMIO`, `VGK_MEMORY_BAD` i pozostałe typy, których nie uznaje za czytelne źródło tabel ACPI.
+
+Kontrola zakresu wymaga:
+- niepustej i uporządkowanej mapy bez nakładania wpisów;
+- poprawnych arytmetycznie granic wszystkich wpisów mapy;
+- pełnego pokrycia żądanego przedziału, również gdy przechodzi on przez sąsiadujące deskryptory;
+- braku luk i przepełnienia;
+- zmieszczenia całego zakresu w fizycznej szerokości adresowej CPU.
+
+Jest to istotna ochrona: sam poprawny adres z RSDP nie uprawnia do odczytu dowolnej pamięci fizycznej.
+
+### 35.4. Przepływ RSDP → RSDT/XSDT → MADT
+
+Parser:
+1. sprawdza RSDP i wybiera XSDT, jeśli rozszerzony wskaźnik jest niezerowy; w przeciwnym razie używa RSDT;
+2. odczytuje nagłówek tablicy głównej przez przekazany callback fizycznego odczytu;
+3. kontroluje sygnaturę, długość, pełne pokrycie mapą i sumę kontrolną;
+4. wymaga, aby obszar wpisów miał długość podzielną przez rozmiar adresu 4 lub 8 bajtów;
+5. ogranicza liczbę wpisów katalogu do 256;
+6. sprawdza każdy adres tabeli podrzędnej przed odczytem jej nagłówka;
+7. wyszukuje dokładnie jedną tabelę `APIC` (MADT), sprawdza jej długość i sumę kontrolną;
+8. publikuje referencję MADT dopiero po poprawnym zakończeniu wyszukiwania.
+
+Odczyt fizyczny jest przekazywany przez `VGK_ACPI_PHYSICAL_READ`. Kontrakt wymaga, aby callback zgłosił sukces dopiero po skopiowaniu całego żądanego zakresu. Parser nie powinien rzutować dowolnego adresu fizycznego na wskaźnik C.
+
+Parser MADT tworzy ograniczoną strukturę danych bez wskaźników firmware. Kontroluje rozmiary rekordów, limity liczby procesorów i kontrolerów, pola zarezerwowane, duplikaty oraz adresy MMIO Local APIC/IOAPIC. Dalszy plan MMIO wymaga pokrycia strony dokładnie jednym wpisem typu MMIO albo Reserved; nie akceptuje RAM ani fragmentarycznego pokrycia.
+
+### 35.5. Co dzieje się z pamięcią ACPI Reclaim
+
+Normalizator UEFI mapuje `EfiACPIReclaimMemory` na `VGK_MEMORY_ACPI_RECLAIM`, a `EfiACPIMemoryNVS` na `VGK_MEMORY_ACPI_NVS`.
+
+Wczesny alokator w `src/memory.c` dodaje do listy wolnej pamięci wyłącznie zakresy `VGK_MEMORY_USABLE`. Pamięć ACPI Reclaim nie jest więc obecnie automatycznie oddawana do alokatora. Podobnie ACPI NVS pozostaje poza zwykłą pulą.
+
+To zachowawcze zachowanie chroni tabele przed przypadkowym nadpisaniem, ale nie jest jeszcze pełną obsługą odzyskiwania pamięci ACPI Reclaim. W przejrzanym kodzie nie znaleziono procedury, która:
+- ustala kompletny zbiór tabel i podtabel ACPI potrzebnych po inicjalizacji;
+- kopiuje potrzebne dane do pamięci należącej do jądra;
+- zapisuje trwały, zweryfikowany wynik parsowania;
+- dowodzi, że żaden aktywny moduł nie zachowuje wskaźnika do starego obszaru;
+- zmienia klasyfikację odpowiednich stron i przekazuje je do alokatora dopiero po spełnieniu tych warunków.
+
+Nie wolno zatem traktować nazwy „Reclaim” jako zgody na natychmiastowe zwolnienie. To możliwość przyszłego odzyskania, a nie dowód, że dany zakres jest już niepotrzebny.
+
+### 35.6. Rezerwa RSDP a pozostałe tabele
+
+Podczas inicjalizacji alokatora `src/memory.c` dodaje rezerwę obejmującą dwie strony 4 KiB, począwszy od strony zawierającej `acpi_rsdp_address`, jeśli ustawiona jest flaga ACPI. Dwie strony wystarczają na maksymalną długość RSDP 4096 bajtów nawet wtedy, gdy początek obiektu nie jest wyrównany do strony.
+
+Ta rezerwa chroni sam RSDP przed przypadkowym ponownym przydzieleniem, jeśli jego okolica zostałaby sklasyfikowana jako USABLE. Nie jest jednak rejestrem własności całego grafu ACPI: nie rezerwuje automatycznie RSDT/XSDT, MADT, FADT, DSDT, SSDT ani innych tabel wskazywanych pośrednio.
+
+W normalnym przepływie UEFI tabele te powinny zachować klasyfikację ACPI Reclaim, ACPI NVS lub inną nieużywalną dla zwykłego alokatora kategorię. Niezależny audyt musi jednak potwierdzić ich rzeczywiste pokrycie końcową mapą, zamiast polegać wyłącznie na oczekiwanym typie firmware.
+
+### 35.7. Pokrycie testami w repozytorium
+
+`tests/test_acpi.c` zawiera testy RSDP:
+- wersji 1 i 2+ oraz obu sum kontrolnych;
+- długości minimalnej, maksymalnej i przekraczającej limit;
+- zakresów ACPI Reclaim, ACPI NVS i Firmware;
+- odrzucenia Reserved i luk w mapie;
+- adresu zero, przepełnienia i przekroczenia fizycznej szerokości CPU;
+- nieuporządkowanej i nakładającej się mapy.
+
+`tests/test_acpi_madt.c` zawiera testy:
+- RSDT i XSDT, w tym przejście awaryjne do RSDT;
+- błędnych sum kontrolnych, długości, duplikatów MADT i zbyt dużego katalogu;
+- błędnego adresu tabeli i niepowodzenia callbacku;
+- rekordów MADT, duplikatów, błędnych pól i przekroczenia limitów;
+- odrzucania adresów kontrolerów wskazujących na ACPI Reclaim zamiast MMIO;
+- odrzucania luk, częściowego pokrycia i nakładających się wpisów;
+- planowania mapowań MMIO UC+NX oraz konfliktu z wcześniejszym aliasem cacheable.
+
+Są to testy zapisane w repozytorium, nie wynik wykonania w tej sesji. Nie potwierdzają one jeszcze odzyskiwania ACPI Reclaim ani poprawności cyklu życia tabel podczas rzeczywistego startu.
+
+### 35.8. Braki dowodowe i wymagania przed odzyskiwaniem pamięci
+
+Przed zwolnieniem choćby jednego zakresu ACPI Reclaim wymagane są:
+1. **Inwentaryzacja:** lista wszystkich tabel i podtabel osiągalnych z RSDP, wraz z adresem, długością, typem pamięci, sumą kontrolną i zależnościami.
+2. **Pełne pokrycie mapą:** każdy bajt tabeli musi być pokryty przez dozwolone deskryptory; nie wolno akceptować luk, nakładania ani nieznanych typów.
+3. **Kopia danych:** wszystkie struktury potrzebne po odzyskaniu muszą zostać skopiowane do pamięci jądra albo przekształcone w zweryfikowane struktury bez wskaźników firmware.
+4. **Brak starych referencji:** żaden sterownik, moduł, kolejka inicjalizacji ani kod diagnostyczny nie może zachować adresu do zwalnianego obszaru.
+5. **Rozdzielenie NVS:** ACPI NVS nigdy nie podlega tej samej regule zwalniania co ACPI Reclaim. NVS może przechowywać stan wymagany przez firmware, w tym podczas uśpienia i wznowienia.
+6. **Transakcyjność:** niekompletna kopia, błąd checksum, nieznana tabela krytyczna lub brak miejsca oznaczają brak zwolnienia całego rozpatrywanego zakresu.
+7. **Dowód stronowy:** odzyskiwanie odbywa się na pełnych stronach. Strona zawierająca choć część danych nadal potrzebnych musi pozostać zajęta.
+8. **Audyt mapowań:** przed ponownym użyciem strony trzeba wykazać, że nie pozostaje aktywne mapowanie, alias lub urządzenie DMA, które może odwoływać się do starych danych.
+9. **Testy negatywne:** błędne długości, zagnieżdżone odwołania, cykle/duplikaty, tabele przecinające deskryptory, mieszane typy pamięci, częściowe strony, brak miejsca, błąd odczytu i próba podwójnego zwolnienia.
+10. **Testy pozytywne:** kompletny graf ACPI, poprawne kopie, brak starych referencji, zwolnienie wyłącznie pełnych stron oraz kontrola, że ACPI NVS i MMIO pozostają nietknięte.
+
+Do czasu wdrożenia i weryfikacji takiego mechanizmu właściwa polityka VGK to zachować ACPI Reclaim poza listą wolnych stron. ACPI NVS, Runtime Services, Reserved i MMIO pozostają poza zwykłym alokatorem.
+
+### 35.9. Kontrola zgodności dokumentacyjnej
+
+**Dokumenty odniesienia:** `docs/GLÓWNE_ZAŁOŻENIA_SYSTEMOWE.md` oraz `docs/governance/REJESTR_DOKUMENTOW_NADRZEDNYCH.md`.
+
+Rozdział opisuje stan obecny i warunki przyszłego odzyskiwania pamięci. Nie zmienia protokołu `VGK_BOOT_INFO`, wersji ABI, klasyfikacji mapy ani zasad nadrzędnych.
+
+**Punkty merytorycznie powiązane:** bezpieczny start, ochrona pamięci, kontrola zakresów fizycznych, integralność danych firmware i zarządzanie cyklem życia zasobów. Numery aneksu rekonstrukcyjnego 1–59 nie są przedstawiane jako potwierdzone numery oryginalnych punktów.
+
+**Punkty niezmieniane:** pozostała treść dokumentu nadrzędnego, w tym potwierdzone punkty 60, 61 i 65, nie jest zmieniana przez ten audyt. Rozdział nie stanowi dowodu pełnej zgodności całego VGK.
+
+**Wynik:** w zakresie opisanej dokumentacji nie wykryto sprzeczności z zasadą zachowawczego zarządzania pamięcią. Odzyskiwanie ACPI Reclaim pozostaje niezaimplementowane i niedopuszczone do użycia.
+
+### 35.10. Wniosek
+
+VGK ma podstawy do bezpiecznego odczytu ACPI: waliduje RSDP, katalog RSDT/XSDT, sumy kontrolne, zakresy fizyczne i rekordy MADT; używa callbacku odczytu zamiast bezpośredniego rzutowania dowolnych adresów fizycznych. Istnieją też testy negatywne dla wielu błędów struktury i mapy.
+
+Obecny alokator nie odzyskuje pamięci ACPI Reclaim, co jest bezpieczniejsze niż przedwczesne zwolnienie. Brakuje jednak formalnego inwentarza całego grafu tabel, mechanizmu kopii i dowodu braku starych referencji. Nie zmieniono kodu, protokołu, ABI ani testów.
