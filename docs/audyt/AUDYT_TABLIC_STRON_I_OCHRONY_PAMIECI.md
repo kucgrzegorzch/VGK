@@ -136,3 +136,43 @@ Sprawdzono cały dostępny dokument głównych założeń i rejestr. Niniejsze u
 ## 8. Następny etap
 
 Kontynuować audyt statyczny przejścia od przygotowania tablic do bezpiecznej aktywacji: kompletność mapowania struktur CPU, obsługa CR0.WP, CR3/PCID/TLB, GDT/IDT/TSS/IST i testy negatywne. Każda zmiana kodu wymaga osobnej zgody właściciela. PR #106 pozostaje Draft i nie wolno go scalać bez wyraźnej zgody.
+
+
+## 9. GDT, IDT, TSS i stosy IST — przygotowanie a aktywacja
+
+### 9.1. Co zostało przygotowane
+
+W `src/kernel_native.c` znajdują się statyczne obiekty GDT, TSS, IDT i IDTR. Jądro:
+- pobiera adresy czterech oddzielnych stosów IST z `vgk_ist_stacks_get_tops()`;
+- inicjalizuje TSS przez `vgk_tss64_init()`, przekazując obecnie `RSP0 = 0`;
+- buduje GDT przez `vgk_gdt_build()`;
+- przygotowuje pełną tablicę 256 wektorów z `vgk_idt_build_table_with_ist()`;
+- przypisuje IST1 do #DF, IST2 do NMI, IST3 do #MC i IST4 do #PF;
+- przygotowuje IDTR z limitem 4095 przez `vgk_idtr_build()`.
+
+Stosy IST są czterema oddzielnymi obszarami statycznego BSS o rozmiarze 16 KiB każdy i wyrównaniu do strony. Funkcje sprawdzają kanoniczność, wyrównanie i brak nakładania zakresów. Komentarz modułu jawnie wskazuje, że strony ochronne wokół stosów nie są jeszcze wdrożone.
+
+### 9.2. Co pozostaje nieaktywne w zwykłym przebiegu jądra
+
+Zwykła ścieżka diagnostyczna przygotowuje te struktury w pamięci, ale nie wykonuje `LGDT`, `LTR` ani `LIDT`. Nie należy więc traktować przygotowanej IDT/TSS/GDT jako aktywnej obsługi wyjątków w normalnym przebiegu.
+
+Dedykowane ścieżki kompilowane do obrazów testowych QEMU wykonują `LGDT`, `LTR` i `LIDT`, a następnie wywołują kontrolowane wyjątki. W badanym kodzie te testy nie przełączają CR3 na nowy korzeń tablic stron. Potwierdzają zatem wybrane zachowania GDT/TSS/IDT przy mapowaniach odziedziczonych po firmware, a nie działanie tych struktur po aktywacji nowej mapy VGK.
+
+### 9.3. Konsekwencje dla przyszłego CR3
+
+Przed przełączeniem CR3 należy potwierdzić, że nowe mapowania obejmują:
+- obiekty GDT, TSS, IDT i IDTR;
+- każdy kod stubów i procedur obsługi wyjątków/przerwań;
+- wszystkie cztery stosy IST oraz ich końcowe strony;
+- aktualny stos jądra i kod wykonywany podczas przełączenia;
+- dane i obiekty potrzebne do raportowania lub kontrolowanego zatrzymania po błędzie.
+
+W badanym zakresie nie potwierdzono jeszcze mapy linkera ani mapy segmentów ELF, która jednoznacznie wykazuje, że niestandardowa sekcja `.bss.ist` i wszystkie stuby wektorów są zawarte w odpowiednich segmentach ładowalnych. Należy to sprawdzić w kolejnym etapie, zanim uzna się kompletność mapowania struktur wyjątków.
+
+### 9.4. RSP0 i przyszły tryb użytkownika
+
+Obecna inicjalizacja TSS przekazuje `RSP0 = 0`. Jest to zgodne z aktualnym ograniczonym etapem, w którym nie wykazano jeszcze przejść z CPL3 do CPL0. Nie jest to gotowa konfiguracja stosu dla przyszłych przejść uprzywilejowania. Przed uruchomieniem kodu użytkownika trzeba przydzielić i zweryfikować osobny stos jądra dla każdego właściwego kontekstu, ustawić RSP0 i przetestować przejścia oraz obsługę wyjątków.
+
+### 9.5. Wniosek
+
+VGK ma przygotowane struktury GDT/TSS/IDT/IDTR i oddzielne stosy IST, a dedykowane obrazy QEMU potrafią aktywować je do testów wyjątków. Zwykły przebieg jądra ich jeszcze nie ładuje, a testy aktywacji nie dowodzą zgodności z nowym CR3. Kompletność mapowania sekcji `.bss.ist`, stubów, GDT/IDT/TSS oraz konfiguracja RSP0 pozostają wymaganiami do sprawdzenia przed przyszłym przełączeniem tablic stron.
