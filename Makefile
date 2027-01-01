@@ -12,7 +12,7 @@ CRYPTO_DIR := boot/crypto
 MONOCYPHER_DIR := $(CRYPTO_DIR)/monocypher
 
 .PHONY: native-kernel-qemu-paging-state-test
-.PHONY: all clean iso check-tools test paging-requirements-test gdt-test ist-stacks-test native-kernel native-kernel-test native-kernel-qemu-pf-test native-kernel-qemu-df-test uefi uefi-test uefi-keyed-compile-test uefi-keyed-link-test uefi-qemu-image uefi-abi-test uefi-services-abi-test uefi-reader-test uefi-manifest-test security-test keygen-test vgkm-test sha256-test integrity-test ed25519-test manifest-test boot-info-test uefi-memory-map-test uefi-elf-test uefi-elf-allocator-test memory-test cpu-features-test interrupts-test gdt-idt-contract-test idtr-test exception-test framebuffer-test pci-test pci-config-test pci-config-native-compile-test uefi-pci-test paging-test paging-ranges-test paging-ranges-compile-test paging-preflight-test acpi-test apic-mapping-test apic-mapping-compile-test uefi-page-table-pool-test paging-state-test
+.PHONY: all clean iso check-tools test paging-requirements-test gdt-test ist-stacks-test native-kernel native-kernel-test native-kernel-qemu-pf-test native-kernel-qemu-df-test uefi uefi-test uefi-keyed-compile-test uefi-keyed-link-test uefi-qemu-image uefi-abi-test uefi-services-abi-test uefi-reader-test uefi-manifest-test security-test keygen-test vgkm-test sha256-test integrity-test ed25519-test manifest-test boot-info-test uefi-memory-map-test uefi-elf-test uefi-elf-allocator-test memory-test cpu-features-test interrupts-test gdt-idt-contract-test idtr-test exception-test framebuffer-test pci-test pci-config-test pci-config-native-compile-test pci-scan-test uefi-pci-test paging-test paging-ranges-test paging-ranges-compile-test paging-preflight-test acpi-test apic-mapping-test apic-mapping-compile-test uefi-page-table-pool-test paging-state-test
 all: build/vgk-kernel.elf
 
 test: build/vgk-kernel.elf
@@ -105,6 +105,12 @@ build/ist_stacks_native.o: src/ist_stacks.c include/vgk_ist_stacks.h | build
 build/paging_state_native.o: src/paging_state.c include/vgk_paging_state.h | build
 	$(CC) $(CFLAGS) -mcmodel=small -c $< -o $@
 
+build/pci_native.o: src/pci.c include/vgk_pci.h | build
+	$(CC) $(CFLAGS) -mcmodel=small -c $< -o $@
+
+build/pci_scan_native.o: src/pci_scan.c include/vgk_pci_scan.h include/vgk_pci_config.h include/vgk_pci.h | build
+	$(CC) $(CFLAGS) -mcmodel=small -c $< -o $@
+
 build/pci_config_native.o: src/pci_config.c include/vgk_pci_config.h | build
 	$(CC) $(CFLAGS) -mcmodel=small -c $< -o $@
 
@@ -127,12 +133,12 @@ build/vgk-kernel-native-qemu-paging-state-test.elf: build/entry_native.o build/e
 native-kernel-qemu-paging-state-test: build/vgk-kernel-native-qemu-paging-state-test.elf
 	python3 tests/check_native_kernel.py build/vgk-kernel-native-qemu-paging-state-test.elf
 
-build/vgk-kernel-native.elf: build/entry_native.o build/exception_stubs_native.o build/kernel_native.o build/memory_native.o build/acpi_native.o build/cpu_features_native.o build/paging_native.o build/paging_requirements_native.o build/gdt_native.o build/interrupts_native.o build/idtr_native.o build/ist_stacks_native.o build/paging_ranges_native.o build/paging_preflight_native.o build/apic_mapping_native.o build/paging_state_native.o build/pci_config_native.o build/pci_config_x86_native.o linker-native.ld
-	$(LD) -nostdlib -z max-page-size=0x1000 -T linker-native.ld -o $@ build/entry_native.o build/exception_stubs_native.o build/kernel_native.o build/memory_native.o build/acpi_native.o build/cpu_features_native.o build/paging_native.o build/paging_requirements_native.o build/gdt_native.o build/interrupts_native.o build/idtr_native.o build/ist_stacks_native.o build/paging_ranges_native.o build/paging_preflight_native.o build/apic_mapping_native.o build/paging_state_native.o build/pci_config_native.o build/pci_config_x86_native.o
+build/vgk-kernel-native.elf: build/entry_native.o build/exception_stubs_native.o build/kernel_native.o build/memory_native.o build/acpi_native.o build/cpu_features_native.o build/paging_native.o build/paging_requirements_native.o build/gdt_native.o build/interrupts_native.o build/idtr_native.o build/ist_stacks_native.o build/paging_ranges_native.o build/paging_preflight_native.o build/apic_mapping_native.o build/paging_state_native.o build/pci_native.o build/pci_scan_native.o build/pci_config_native.o build/pci_config_x86_native.o linker-native.ld
+	$(LD) -nostdlib -z max-page-size=0x1000 -T linker-native.ld -o $@ build/entry_native.o build/exception_stubs_native.o build/kernel_native.o build/memory_native.o build/acpi_native.o build/cpu_features_native.o build/paging_native.o build/paging_requirements_native.o build/gdt_native.o build/interrupts_native.o build/idtr_native.o build/ist_stacks_native.o build/paging_ranges_native.o build/paging_preflight_native.o build/apic_mapping_native.o build/paging_state_native.o build/pci_native.o build/pci_scan_native.o build/pci_config_native.o build/pci_config_x86_native.o
 
 native-kernel: build/vgk-kernel-native.elf
 
-native-kernel-test: build/vgk-kernel-native.elf gdt-test ist-stacks-test idtr-test pci-config-test
+native-kernel-test: build/vgk-kernel-native.elf gdt-test ist-stacks-test idtr-test pci-config-test pci-scan-test
 	python3 tests/check_native_kernel.py build/vgk-kernel-native.elf
 	python3 tests/check_exception_stubs.py build/vgk-kernel-native.elf
 
@@ -397,6 +403,10 @@ pci-test: | build
 pci-config-test: | build
 	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -Iinclude src/pci_config.c tests/test_pci_config.c -o build/test_pci_config
 	./build/test_pci_config
+
+pci-scan-test: | build
+	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -Iinclude src/pci.c src/pci_config.c src/pci_scan.c tests/test_pci_scan.c -o build/test_pci_scan
+	./build/test_pci_scan
 
 uefi-pci-test: | build
 	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -Iinclude -Iboot/uefi src/pci.c boot/uefi/uefi_pci.c tests/test_uefi_pci.c -o build/test_uefi_pci
