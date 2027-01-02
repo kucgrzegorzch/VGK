@@ -77,7 +77,7 @@ static void add_bridge(MOCK *m, uint8_t bus, uint8_t dev, uint8_t primary,
                        uint8_t secondary, uint8_t subordinate) {
     uint32_t numbers = (uint32_t)primary | ((uint32_t)secondary << 8) |
                        ((uint32_t)subordinate << 16);
-    add_device(m, bus, dev, 0U, 0x06U, 0x04U, 0U, numbers);
+    add_device(m, bus, dev, 0U, 0x06U, 0x04U, 0x01U, numbers);
 }
 static void add_bridge_function(MOCK *m, uint8_t bus, uint8_t dev,
                                   uint8_t fn, uint8_t primary,
@@ -85,7 +85,8 @@ static void add_bridge_function(MOCK *m, uint8_t bus, uint8_t dev,
                                   uint8_t header) {
     uint32_t numbers = (uint32_t)primary | ((uint32_t)secondary << 8) |
                        ((uint32_t)subordinate << 16);
-    add_device(m, bus, dev, fn, 0x06U, 0x04U, header, numbers);
+    add_device(m, bus, dev, fn, 0x06U, 0x04U,
+               (uint8_t)(UINT8_C(0x01) | (header & UINT8_C(0x80))), numbers);
 }
 static void check_clean(const MOCK *m) {
     CHECK(m->config_writes == 0U, "configuration data writes must never occur");
@@ -165,6 +166,15 @@ int main(void) {
     setup(&io, &m); add_device(&m, 0, 1, 0, 0x06, 0x07, 0, 0x00020200U);
     r = vgk_pci_scan_topology_mech1(&io, 0, 0, 2, out, 16, &count);
     CHECK(r == VGK_PCI_SCAN_OK && count == 1U, "other bridge class must not be traversed");
+
+    /* PCI-to-PCI bridge class with a non-Type-1 header is malformed. */
+    setup(&io, &m);
+    add_device(&m, 0U, 1U, 0U, 0x06U, 0x04U, 0x00U, 0x00020200U);
+    r = vgk_pci_scan_topology_mech1(&io, 0U, 0U, 2U, out, 16U, &count);
+    CHECK(r == VGK_PCI_SCAN_INCOMPLETE,
+          "PCI-to-PCI bridge class with non-Type-1 header must be rejected");
+    CHECK(count == 1U, "malformed bridge header must not enqueue a child bus");
+    check_clean(&m);
 
     setup(&io, &m); add_bridge(&m, 0, 1, 0, 2, 2);
     add_device(&m, 0, 3, 0, 0x02, 0, 0, 0);
