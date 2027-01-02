@@ -69,6 +69,20 @@ Implementacja wymaga teraz, aby urządzenie o klasie `06/04` (PCI-to-PCI bridge)
 
 Testy hostowe dla commitu `dd79e7d` zakończyły się **SUCCESS** w workflow [53311456906](https://github.com/kucgrzegorzch/VGK/actions/runs/53311456906) oraz [53311454096](https://github.com/kucgrzegorzch/VGK/actions/runs/53311454096). Obejmują one również wcześniejsze przypadki maksymalnej głębokości i pełnej kolejki. Test QEMU i pełny workflow UEFI dla tego commitu pozostają w toku.
 
+## Awaria odczytu i obsługa transakcji
+
+Rozszerzono mock transportu i testy o awarie odczytu identyfikatora na magistrali głównej oraz podrzędnej, nieudane rozpoczęcie transakcji i nieudany zapis selektora adresowego CF8. Testy sprawdzają, że:
+- skan zwraca `INCOMPLETE` po błędzie odczytu lub transportu;
+- wcześniej znalezione i później poprawnie odczytane urządzenia pozostają w częściowej inwentaryzacji;
+- błąd na magistrali głównej nie blokuje przejścia przez poprawnie wykryty mostek do podrzędnej magistrali;
+- nieudane rozpoczęcie transakcji nie wywołuje jej zamknięcia, ponieważ nie została otwarta;
+- po błędzie zapisu CF8 otwarta transakcja jest zamykana;
+- nie występują zapisy do portu danych PCI (CFC).
+
+Testy hostowe dla commitu `1133158` zakończyły się **SUCCESS** w workflow [53311819223](https://github.com/kucgrzegorzch/VGK/actions/runs/53311819223). Pierwsza wersja jednego z asercji nie uwzględniała, że skaner zachowuje poprawnie odczytane urządzenia po pojedynczej awarii; poprawiono oczekiwany wynik częściowej inwentaryzacji, a ponowne CI przeszło pomyślnie.
+
+Dla tego samego commitu workflow UEFI Stage 0 [53311819219](https://github.com/kucgrzegorzch/VGK/actions/runs/53311819219) pozostaje w toku na kroku uruchomienia jądra VGK w QEMU z OVMF. Nie oznaczam go jako zakończonego.
+
 ## Testy i ograniczenia nadal otwarte
 
 - Uzupełnić analizę i testy granic kolejki oraz głębokości.
