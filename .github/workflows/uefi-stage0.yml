@@ -207,6 +207,7 @@ jobs:
             -machine q35 -m 1024 -cpu qemu64 \
             -drive if=pflash,format=raw,readonly=on,file="$OVMF_CODE" \
             -drive if=pflash,format=raw,file=build/OVMF_VARS_PCI_BRIDGE.fd \
+            -device qemu-xhci,id=xhci \
             -device pcie-pci-bridge,id=vgkbridge,bus=pcie.0,addr=0x5 \
             -device e1000,bus=vgkbridge,addr=0x1 \
             -drive if=none,id=usbstick,format=raw,file=fat:rw:build/esp-pci-bridge \
