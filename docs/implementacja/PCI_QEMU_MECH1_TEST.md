@@ -64,3 +64,15 @@ Dla dokładnego SHA `a7f170ce784a1200a5a328aa593dc0a520566b5a`:
 Wcześniejszy przebieg na SHA `21eac73be493fd13692206a6828c18eee066b004` zakończył się niepowodzeniem z powodu błędnych kontynuacji polecenia powłoki w nowym kroku QEMU (status 127). Poprawkę zapisano w kolejnych commitach. Końcowy przebieg na SHA wskazanym powyżej zakończył się sukcesem.
 
 **Granica dowodu:** wynik potwierdza rzeczywisty odczyt portów CF8/CFC na emulowanym sprzęcie QEMU q35, a nie na fizycznym komputerze. Nie potwierdza obsługi innych chipsetów, segmentów PCI, ECAM ani synchronizacji SMP.
+
+## Weryfikacja końcowego SHA — 2 stycznia 2027 r.
+
+Dla końcowego SHA `ed4f8473f6dfd7c9068246254c44ebbdca1f7b43` ponownie sprawdzono przebiegi GitHub Actions:
+
+- [VGK Native UEFI Stage 0 — run 53307373822](https://github.com/kucgrzegorzch/VGK/actions/runs/53307373822): **SUCCESS**. Krok `Scan PCI bus 0 through native Mechanism 1 in QEMU` zakończył się sukcesem.
+- [VGK APIC MMIO integration tests — run 53307373865](https://github.com/kucgrzegorzch/VGK/actions/runs/53307373865): **SUCCESS**.
+- Oba przebiegi odnoszą się do końcowego SHA wskazanego powyżej.
+
+Wcześniejszy numer `53307368149` podany w opisie PR był nieprawidłowy dla końcowego przebiegu głównego workflow; właściwy numer to `53307373822`.
+
+**Granica dowodu pozostaje bez zmian:** potwierdzono test na QEMU q35/OVMF, nie na fizycznym komputerze.
