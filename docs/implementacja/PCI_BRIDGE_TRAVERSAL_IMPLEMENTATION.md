@@ -147,3 +147,10 @@ Test wymaga wyniku `INCOMPLETE`, zachowania pełnej częściowej inwentaryzacji 
 Test hostowy dla commitu `05a45f0` zakończył się **SUCCESS** w workflow [53313327540](https://github.com/kucgrzegorzch/VGK/actions/runs/53313327540): kompilacja z `-Werror`, test nowej topologii oraz regresja skanera pojedynczej magistrali — wszystkie kroki zakończone powodzeniem.
 
 **Kontrola zgodności:** dotknięte są wyłącznie testy zachowania częściowej inwentaryzacji i kontynuowania niezależnych gałęzi przy błędach PCI. Nietknięte pozostają rozruch i UEFI, ABI, pamięć i stronicowanie, APIC, DMA, sterowniki, IOS, UI, identyfikacja projektu, własność i zasady wydań. Nie dodano zapisów PCI ani aktywacji urządzeń. PR #110 pozostaje Draft; `main` nie zmieniono.
+
+
+## Nakładanie zakresów rodzeństwa bez blokowania dalszych poprawnych gałęzi
+
+Dodano dodatkowy przypadek: pierwszy mostek deklaruje zakres 2–4, drugi zakres 4–6 (konflikt na magistrali granicznej), a trzeci niezależny mostek deklaruje rozłączny zakres 7–7. Oczekiwane zachowanie to wynik ogólny `INCOMPLETE`, odrzucenie mostka z nakładającym się zakresem oraz dalsze przejście przez trzeci, prawidłowy mostek. Test wymaga dokładnej liczby pięciu wpisów i obecności urządzeń końcowych na magistralach 2 i 7. Sprawdza też, że nie wystąpiły zapisy do danych konfiguracyjnych i wszystkie transakcje zostały zamknięte.
+
+Zmiana dotyczy wyłącznie testu; nie zmieniono algorytmu enumeracji. Kontrola zgodności: dotknięte — walidacja konfliktów zakresów rodzeństwa i zachowanie niezależnych gałęzi PCI. Nietknięte — rozruch/UEFI, ABI, pamięć i stronicowanie, APIC, DMA, sterowniki, IOS, UI, identyfikacja projektu, własność i zasady wydań. Brak zapisów PCI i aktywacji urządzeń. Wynik CI zostanie odnotowany po zakończeniu workflow dla commitu testowego.
