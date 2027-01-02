@@ -51,6 +51,12 @@ Krok przechodzenia przez mostek sprawdzał w logu wymagany komunikat `VGK: QEMU 
 
 W chwili aktualizacji dokumentu cały workflow UEFI nadal wykonywał dalsze, niezwiązane już bezpośrednio z mostkiem kontrole końcowe. Nie należy oznaczać całego workflow jako zakończonego, dopóki GitHub nie pokaże jego końcowego SUCCESS.
 
+## Maksymalna głębokość — test hostowy
+
+Dodano test łańcucha 255 mostków: magistrala główna 0 prowadzi kolejno przez magistrale 1–255, a na magistrali 255 znajduje się urządzenie końcowe. Test wymaga wyniku `VGK_PCI_SCAN_OK`, inwentaryzacji wszystkich 255 mostków i urządzenia końcowego (łącznie 256 wpisów), a także potwierdza brak zapisów konfiguracyjnych i prawidłowe zamykanie transakcji.
+
+Test hostowy dla commitu `08a8f87` zakończył się **SUCCESS** w workflow [53310844751](https://github.com/kucgrzegorzch/VGK/actions/runs/53310844751). Jest to test maksymalnej głębokości ścieżki, nie dowód zapełnienia kolejki wszystkimi 256 zadaniami jednocześnie.
+
 ## Testy i ograniczenia nadal otwarte
 
 - Uzupełnić analizę i testy granic kolejki oraz głębokości.
