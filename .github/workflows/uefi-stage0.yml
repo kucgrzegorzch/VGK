@@ -37,6 +37,8 @@ jobs:
         run: make native-kernel-qemu-df-test
       - name: Build isolated QEMU read-only paging-state test kernel
         run: make native-kernel-qemu-paging-state-test
+      - name: Build isolated QEMU read-only PCI Mechanism 1 scan test kernel
+        run: make native-kernel-qemu-pci-scan-test
       - name: Diagnose native kernel instruction addresses
         run: |
           nm -n build/vgk-kernel-native.elf
@@ -94,6 +96,10 @@ jobs:
           cp build/BOOTX64-QEMU-TEST.EFI build/esp-state/EFI/BOOT/BOOTX64.EFI
           cp build/vgk-kernel-native-qemu-paging-state-test.elf build/esp-state/boot/kernel.elf
           python3 tools/przygotuj_wydanie.py --root build/esp-state --release VGK-QEMU-PAGING-STATE-CI --private-key build/test-signing-key.pem --manifest build/esp-state/EFI/VGK/VGKM --signature build/esp-state/EFI/VGK/VGKM.sig boot/kernel.elf
+          mkdir -p build/esp-pci/EFI/BOOT build/esp-pci/EFI/VGK build/esp-pci/boot
+          cp build/BOOTX64-QEMU-TEST.EFI build/esp-pci/EFI/BOOT/BOOTX64.EFI
+          cp build/vgk-kernel-native-qemu-pci-scan-test.elf build/esp-pci/boot/kernel.elf
+          python3 tools/przygotuj_wydanie.py --root build/esp-pci --release VGK-QEMU-PCI-MECH1-CI --private-key build/test-signing-key.pem --manifest build/esp-pci/EFI/VGK/VGKM --signature build/esp-pci/EFI/VGK/VGKM.sig boot/kernel.elf
       - name: Boot VGK kernel in QEMU with OVMF
         run: |
           set -eu
@@ -142,6 +148,43 @@ jobs:
           grep -aF "VGK: nieaktywne mapowania jadra, stosu, danych startowych i puli sa gotowe." build/qemu-serial.log
           grep -aF "VGK: framebuffer GOP zmapowany RW+NX; PCD+PWT zweryfikowane jako UC." build/qemu-serial.log
           grep -aF "VGK: menedzer pamieci uruchomiony." build/qemu-serial.log
+      - name: Scan PCI bus 0 through native Mechanism 1 in QEMU
+        run: |
+          set -eu
+          if [ -f /usr/share/OVMF/OVMF_CODE.fd ]; then
+            OVMF_CODE=/usr/share/OVMF/OVMF_CODE.fd
+            OVMF_VARS=/usr/share/OVMF/OVMF_VARS.fd
+          else
+            OVMF_CODE=/usr/share/OVMF/OVMF_CODE_4M.fd
+            OVMF_VARS=/usr/share/OVMF/OVMF_VARS_4M.fd
+          fi
+          test -f "$OVMF_CODE"
+          test -f "$OVMF_VARS"
+          cp "$OVMF_VARS" build/OVMF_VARS_PCI.fd
+          set +e
+          timeout -k 5s 25s qemu-system-x86_64 \
+            -machine q35 -m 1024 -cpu qemu64 \
+            -drive if=pflash,format=raw,readonly=on,file="$OVMF_CODE" \
+            -drive if=pflash,format=raw,file=build/OVMF_VARS_PCI.fd \
+            -device qemu-xhci,id=xhci \
+            -drive if=none,id=usbstick,format=raw,file=fat:rw:build/esp-pci \
+            -device usb-storage,drive=usbstick,bootindex=1 \
+            -display none -monitor none -serial file:build/qemu-pci-serial.log \
+            -no-reboot
+          qemu_status=$?
+          set -e
+          if [ "$qemu_status" -ne 124 ] && [ "$qemu_status" -ne 0 ]; then
+            echo "QEMU PCI scan test ended with status $qemu_status"
+            cat build/qemu-pci-serial.log || true
+            exit "$qemu_status"
+          fi
+          cat build/qemu-pci-serial.log
+          grep -aF "VGK: QEMU PCI Mechanism 1 scan started on bus 0." build/qemu-pci-serial.log
+          grep -aF "VGK: QEMU PCI MECH1 SCAN PASS" build/qemu-pci-serial.log
+          if grep -aF "VGK: QEMU PCI MECH1 SCAN FAIL" build/qemu-pci-serial.log; then
+            echo "VGK: PCI Mechanism 1 scan failed."
+            exit 1
+          fi
       - name: Capture CPU paging state read-only in QEMU
         run: |
           set -eu
