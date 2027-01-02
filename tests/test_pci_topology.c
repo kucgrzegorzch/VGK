@@ -244,6 +244,42 @@ int main(void) {
     r = vgk_pci_scan_topology_mech1(&io, 0, 0, 2, out, 1, &count);
     CHECK(r == VGK_PCI_SCAN_CAPACITY, "output capacity must be enforced");
 
+    /* Capacity exactly holds the root bridge; child endpoint must report CAPACITY. */
+    setup(&io, &m);
+    add_bridge(&m, 0U, 1U, 0U, 2U, 2U);
+    add_device(&m, 2U, 1U, 0U, 0x02U, 0U, 0U, 0U);
+    r = vgk_pci_scan_topology_mech1(&io, 0U, 0U, 2U, out, 1U, &count);
+    CHECK(r == VGK_PCI_SCAN_CAPACITY && count == 1U,
+          "child-bus overflow must preserve the root bridge inventory");
+    CHECK(out[0].bus == 0U && out[0].device == 1U,
+          "capacity overflow must preserve the exact available record");
+    check_clean(&m);
+
+    /* Root inventory exactly fills capacity before child traversal. */
+    setup(&io, &m);
+    add_bridge(&m, 0U, 1U, 0U, 2U, 2U);
+    add_device(&m, 0U, 2U, 0U, 0x02U, 0U, 0U, 0U);
+    add_device(&m, 2U, 1U, 0U, 0x02U, 0U, 0U, 0U);
+    r = vgk_pci_scan_topology_mech1(&io, 0U, 0U, 2U, out, 2U, &count);
+    CHECK(r == VGK_PCI_SCAN_CAPACITY && count == 2U,
+          "child traversal after exact root capacity must report overflow");
+    CHECK(out[0].bus == 0U && out[1].bus == 0U,
+          "exact root-capacity records must remain available");
+    check_clean(&m);
+
+    /* Zero capacity is safe for both an empty bus and a populated bus. */
+    setup(&io, &m);
+    r = vgk_pci_scan_topology_mech1(&io, 0U, 0U, 0U, 0, 0U, &count);
+    CHECK(r == VGK_PCI_SCAN_OK && count == 0U,
+          "zero-capacity scan of an empty bus must complete");
+    check_clean(&m);
+    setup(&io, &m);
+    add_device(&m, 0U, 1U, 0U, 0x02U, 0U, 0U, 0U);
+    r = vgk_pci_scan_topology_mech1(&io, 0U, 0U, 0U, 0, 0U, &count);
+    CHECK(r == VGK_PCI_SCAN_CAPACITY && count == 0U,
+          "zero-capacity scan of a populated bus must report capacity");
+    check_clean(&m);
+
     setup(&io, &m); add_bridge(&m, 0, 1, 0, 2, 2);
     r = vgk_pci_scan_topology_mech1(&io, 1, 0, 2, out, 16, &count);
     CHECK(r == VGK_PCI_SCAN_UNSUPPORTED_SEGMENT, "nonzero segment must be rejected");
