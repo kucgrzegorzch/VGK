@@ -169,6 +169,18 @@ int main(void) {
     r = vgk_pci_scan_topology_mech1(&io, 0, 0, 2, out, 16, &count);
     CHECK(r == VGK_PCI_SCAN_INCOMPLETE, "subordinate below secondary must be rejected");
 
+    /* A malformed sibling must not block traversal through a valid sibling. */
+    setup(&io, &m);
+    add_bridge(&m, 0U, 1U, 7U, 5U, 6U); /* invalid primary */
+    add_bridge(&m, 0U, 2U, 0U, 2U, 2U);
+    add_device(&m, 2U, 1U, 0U, 0x02U, 0U, 0U, 0U);
+    r = vgk_pci_scan_topology_mech1(&io, 0U, 0U, 6U, out, 16U, &count);
+    CHECK(r == VGK_PCI_SCAN_INCOMPLETE,
+          "malformed sibling must keep the overall result incomplete");
+    CHECK(count == 3U && out[2].bus == 2U,
+          "valid sibling topology must still be scanned after malformed bridge");
+    check_clean(&m);
+
     /* A lower-level bridge read failure preserves the partial inventory. */
     setup(&io, &m); add_bridge(&m, 0, 1, 0, 2, 2);
     add_bridge(&m, 2, 1, 2, 3, 3);
