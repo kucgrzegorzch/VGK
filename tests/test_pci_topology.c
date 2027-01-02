@@ -54,7 +54,7 @@ static int read_port(void *p, uint16_t port, uint32_t *v) {
     o = (uint16_t)(m->selector & 0xFCU);
     dev = find_device(m, b, d, f);
     *v = UINT32_MAX;
-    if (!dev) return o == 0U ? 0 : -1;
+    if (!dev) return 0;
     if (o == 0U) *v = ((uint32_t)dev->product << 16) | dev->vendor;
     else if (o == 8U) *v = ((uint32_t)dev->class_code << 24) |
                              ((uint32_t)dev->subclass << 16);
