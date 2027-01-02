@@ -165,6 +165,22 @@ int main(void) {
     CHECK(count == 2U, "overlapping child must not be scanned");
     check_clean(&m);
 
+    /* An overlapping sibling is rejected without suppressing a later disjoint sibling. */
+    setup(&io, &m);
+    add_bridge(&m, 0U, 1U, 0U, 2U, 4U);
+    add_bridge(&m, 0U, 2U, 0U, 4U, 6U); /* overlaps first range at bus 4 */
+    add_bridge(&m, 0U, 3U, 0U, 7U, 7U); /* independent disjoint sibling */
+    add_device(&m, 2U, 1U, 0U, 0x02U, 0U, 0U, 0U);
+    add_device(&m, 7U, 1U, 0U, 0x02U, 0U, 0U, 0U);
+    r = vgk_pci_scan_topology_mech1(&io, 0U, 0U, 7U, out, 16U, &count);
+    CHECK(r == VGK_PCI_SCAN_INCOMPLETE,
+          "overlapping sibling must make the overall result incomplete");
+    CHECK(count == 5U,
+          "valid disjoint siblings must still be inventoried around an overlap");
+    CHECK(out[3].bus == 2U && out[4].bus == 7U,
+          "later disjoint sibling must be traversed after an overlapping range");
+    check_clean(&m);
+
     /* A nested bridge that points back to an already visited bus is rejected. */
     setup(&io, &m); add_bridge(&m, 0, 1, 0, 2, 4);
     add_bridge(&m, 2, 1, 2, 3, 4);
