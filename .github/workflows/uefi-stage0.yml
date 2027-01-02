@@ -39,6 +39,8 @@ jobs:
         run: make native-kernel-qemu-paging-state-test
       - name: Build isolated QEMU read-only PCI Mechanism 1 scan test kernel
         run: make native-kernel-qemu-pci-scan-test
+      - name: Build isolated QEMU PCI bridge topology test kernel
+        run: make native-kernel-qemu-pci-bridge-test
       - name: Diagnose native kernel instruction addresses
         run: |
           nm -n build/vgk-kernel-native.elf
@@ -100,6 +102,10 @@ jobs:
           cp build/BOOTX64-QEMU-TEST.EFI build/esp-pci/EFI/BOOT/BOOTX64.EFI
           cp build/vgk-kernel-native-qemu-pci-scan-test.elf build/esp-pci/boot/kernel.elf
           python3 tools/przygotuj_wydanie.py --root build/esp-pci --release VGK-QEMU-PCI-MECH1-CI --private-key build/test-signing-key.pem --manifest build/esp-pci/EFI/VGK/VGKM --signature build/esp-pci/EFI/VGK/VGKM.sig boot/kernel.elf
+          mkdir -p build/esp-pci-bridge/EFI/BOOT build/esp-pci-bridge/EFI/VGK build/esp-pci-bridge/boot
+          cp build/BOOTX64-QEMU-TEST.EFI build/esp-pci-bridge/EFI/BOOT/BOOTX64.EFI
+          cp build/vgk-kernel-native-qemu-pci-bridge-test.elf build/esp-pci-bridge/boot/kernel.elf
+          python3 tools/przygotuj_wydanie.py --root build/esp-pci-bridge --release VGK-QEMU-PCI-BRIDGE-CI --private-key build/test-signing-key.pem --manifest build/esp-pci-bridge/EFI/VGK/VGKM --signature build/esp-pci-bridge/EFI/VGK/VGKM.sig boot/kernel.elf
       - name: Boot VGK kernel in QEMU with OVMF
         run: |
           set -eu
@@ -183,6 +189,46 @@ jobs:
           grep -aF "VGK: QEMU PCI MECH1 SCAN PASS" build/qemu-pci-serial.log
           if grep -aF "VGK: QEMU PCI MECH1 SCAN FAIL" build/qemu-pci-serial.log; then
             echo "VGK: PCI Mechanism 1 scan failed."
+            exit 1
+          fi
+      - name: Traverse an explicit PCI bridge topology in QEMU
+        run: |
+          set -eu
+          if [ -f /usr/share/OVMF/OVMF_CODE.fd ]; then
+            OVMF_CODE=/usr/share/OVMF/OVMF_CODE.fd
+            OVMF_VARS=/usr/share/OVMF/OVMF_VARS.fd
+          else
+            OVMF_CODE=/usr/share/OVMF/OVMF_CODE_4M.fd
+            OVMF_VARS=/usr/share/OVMF/OVMF_VARS_4M.fd
+          fi
+          cp "$OVMF_VARS" build/OVMF_VARS_PCI_BRIDGE.fd
+          set +e
+          timeout -k 5s 25s qemu-system-x86_64 \
+            -machine q35 -m 1024 -cpu qemu64 \
+            -drive if=pflash,format=raw,readonly=on,file="$OVMF_CODE" \
+            -drive if=pflash,format=raw,file=build/OVMF_VARS_PCI_BRIDGE.fd \
+            -device pcie-pci-bridge,id=vgkbridge,bus=pcie.0,addr=0x5 \
+            -device e1000,bus=vgkbridge,addr=0x1 \
+            -drive if=none,id=usbstick,format=raw,file=fat:rw:build/esp-pci-bridge \
+            -device usb-storage,drive=usbstick,bootindex=1 \
+            -display none -monitor none -serial file:build/qemu-pci-bridge-serial.log \
+            -no-reboot
+          qemu_status=$?
+          set -e
+          if [ "$qemu_status" -ne 124 ] && [ "$qemu_status" -ne 0 ]; then
+            echo "QEMU PCI bridge topology test ended with status $qemu_status"
+            cat build/qemu-pci-bridge-serial.log || true
+            exit "$qemu_status"
+          fi
+          cat build/qemu-pci-bridge-serial.log
+          grep -aF "VGK: QEMU PCI bridge topology scan started." build/qemu-pci-bridge-serial.log
+          grep -aF "VGK: QEMU PCI BRIDGE TOPOLOGY PASS" build/qemu-pci-bridge-serial.log
+          if grep -aF "VGK: QEMU PCI BRIDGE SCAN FAIL" build/qemu-pci-bridge-serial.log; then
+            echo "FAIL: PCI bridge topology scan failed"
+            exit 1
+          fi
+          if grep -aF "VGK: QEMU PCI BRIDGE ASSERTION FAIL" build/qemu-pci-bridge-serial.log; then
+            echo "FAIL: expected bridge/downstream device was not discovered"
             exit 1
           fi
       - name: Capture CPU paging state read-only in QEMU
