@@ -97,3 +97,18 @@ Dla tego samego commitu workflow UEFI Stage 0 [53311819219](https://github.com/k
 **Obszary nietknięte:** rozruch i firmware UEFI, ABI startowe, zarządzanie pamięcią i stronicowanie, APIC, DMA, sterowniki, IOS, UI, identyfikacja projektu, własność, odzyskiwanie i wydawanie systemu.
 
 Nie zmieniono `main`; niczego nie scalono. PR pozostaje Draft.
+
+
+## Granice pojemności inwentaryzacji i kontynuacja po błędnym mostku
+
+Dla commitu `16b3c69f` testy hostowe [53312352219](https://github.com/kucgrzegorzch/VGK/actions/runs/53312352219) zakończyły się **SUCCESS**. Dodano przypadki:
+- pojemność wystarczająca na mostek główny, ale niewystarczająca na urządzenie za nim — wynik `CAPACITY`, zachowany wpis mostka;
+- dokładne zapełnienie po inwentaryzacji magistrali głównej, po którym wykrycie urządzenia podrzędnego musi zwrócić `CAPACITY`;
+- zerowa pojemność dla pustej magistrali — `OK`, licznik zero;
+- zerowa pojemność dla magistrali z urządzeniem — `CAPACITY`, licznik zero.
+
+W każdym przypadku sprawdzana jest zachowana inwentaryzacja i poprawne zamknięcie transakcji. Workflow APIC MMIO dla tego samego commitu [53312357328](https://github.com/kucgrzegorzch/VGK/actions/runs/53312357328) również zakończył się **SUCCESS**. UEFI Stage 0 [53312352212](https://github.com/kucgrzegorzch/VGK/actions/runs/53312352212) podczas kontroli był nadal w toku, na uruchomieniu jądra w QEMU z OVMF.
+
+Dla commitu `2425a2f7` dodano test, w którym na magistrali głównej znajduje się błędny mostek obok prawidłowego mostka. Oczekiwany wynik to `INCOMPLETE`, ale urządzenie za prawidłowym mostkiem musi nadal znaleźć się w częściowej inwentaryzacji. Test hostowy [53312413994](https://github.com/kucgrzegorzch/VGK/actions/runs/53312413994) zakończył się **SUCCESS**; integracja APIC MMIO [53312413968](https://github.com/kucgrzegorzch/VGK/actions/runs/53312413968) również **SUCCESS**. UEFI Stage 0 [53312414010](https://github.com/kucgrzegorzch/VGK/actions/runs/53312414010) podczas aktualizacji dokumentu nadal wykonywał krok uruchomienia jądra w QEMU — nie oznaczono go jako zakończonego.
+
+**Kontrola zgodności:** zmieniono wyłącznie testy hostowe przechodzenia przez mostki PCI. Dotknięte obszary: zachowanie wyniku `CAPACITY`, częściowa inwentaryzacja i kontynuacja skanowania niezależnej prawidłowej gałęzi topologii. Nietknięte: ścieżka rozruchowa, firmware UEFI, ABI startowe, zarządzanie pamięcią, stronicowanie, APIC, DMA, sterowniki, IOS, UI, identyfikacja projektu, własność i zasady wydań. Nie dodano zapisów PCI ani aktywacji urządzeń.
