@@ -139,6 +139,7 @@ int main(void) {
     CHECK(r == VGK_PCI_SCAN_OK && count == 1U, "other bridge class must not be traversed");
 
     setup(&io, &m); add_bridge(&m, 0, 1, 0, 2, 2);
+    add_device(&m, 0, 3, 0, 0x02, 0, 0, 0);
     r = vgk_pci_scan_topology_mech1(&io, 0, 0, 2, out, 1, &count);
     CHECK(r == VGK_PCI_SCAN_CAPACITY, "output capacity must be enforced");
 
