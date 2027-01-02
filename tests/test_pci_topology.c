@@ -29,7 +29,7 @@ static int read_port(void *p, uint16_t port, uint32_t *v) {
     b=(uint8_t)(m->selector>>16); d=(uint8_t)((m->selector>>11)&31U);
     f=(uint8_t)((m->selector>>8)&7U); o=(uint16_t)(m->selector&0xFCU);
     *v=UINT32_MAX;
-    if (d==1U && f==0U) {
+    if (b==0U && d==1U && f==0U) {
         if (o==0U) *v=0x11118086U;
         else if (o==8U) *v=0x06040001U;
         else if (o==12U) *v=0x00010000U;
