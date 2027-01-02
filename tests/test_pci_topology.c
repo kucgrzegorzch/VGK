@@ -20,6 +20,14 @@ typedef struct {
     size_t device_count;
     int fail_bus_read;
     uint8_t fail_bus, fail_device;
+    int fail_config_read;
+    uint8_t fail_read_bus, fail_read_device;
+    uint16_t fail_read_offset;
+    unsigned begin_calls;
+    unsigned fail_begin_call;
+    int fail_address_write;
+    uint8_t fail_write_bus, fail_write_device;
+    uint16_t fail_write_offset;
 } MOCK;
 
 static MOCK_DEVICE *find_device(MOCK *m, uint8_t bus, uint8_t device, uint8_t function) {
@@ -35,7 +43,9 @@ static void add_device(MOCK *m, uint8_t bus, uint8_t dev, uint8_t fn,
                        cls, sub, header, buses};
 }
 static int begin(void *p, uintptr_t *s) {
-    MOCK *m = p; if (m->critical || !s) return -1;
+    MOCK *m = p;
+    ++m->begin_calls;
+    if (m->critical || !s || m->begin_calls == m->fail_begin_call) return -1;
     m->critical = 1; *s = 0x71U; return 0;
 }
 static void end(void *p, uintptr_t s) {
@@ -46,6 +56,10 @@ static int write_port(void *p, uint16_t port, uint32_t v) {
     if (!m->critical) return -1;
     if (port == 0xCFCU) { ++m->config_writes; return 0; }
     if (port != 0xCF8U) return -1;
+    if (m->fail_address_write &&
+        (uint8_t)(v >> 16) == m->fail_write_bus &&
+        (uint8_t)((v >> 11) & 31U) == m->fail_write_device &&
+        (uint16_t)(v & 0xFCU) == m->fail_write_offset) return -1;
     m->selector = v; return 0;
 }
 static int read_port(void *p, uint16_t port, uint32_t *v) {
@@ -57,6 +71,8 @@ static int read_port(void *p, uint16_t port, uint32_t *v) {
     o = (uint16_t)(m->selector & 0xFCU);
     dev = find_device(m, b, d, f);
     *v = UINT32_MAX;
+    if (m->fail_config_read && b == m->fail_read_bus &&
+        d == m->fail_read_device && o == m->fail_read_offset) return -1;
     if (!dev) return 0;
     if (o == 0U) *v = ((uint32_t)dev->product << 16) | dev->vendor;
     else if (o == 8U) *v = ((uint32_t)dev->class_code << 24) |
@@ -162,6 +178,53 @@ int main(void) {
     CHECK(count == 2U, "partial inventory must be retained after lower-level failure");
     check_clean(&m);
 
+    /* Root-bus identity read failure preserves valid devices and traversal. */
+    setup(&io, &m);
+    add_bridge(&m, 0U, 1U, 0U, 2U, 2U);
+    add_device(&m, 0U, 2U, 0U, 0x02U, 0U, 0U, 0U);
+    add_device(&m, 2U, 1U, 0U, 0x02U, 0U, 0U, 0U);
+    m.fail_config_read = 1;
+    m.fail_read_bus = 0U; m.fail_read_device = 2U; m.fail_read_offset = 0U;
+    r = vgk_pci_scan_topology_mech1(&io, 0U, 0U, 2U, out, 16U, &count);
+    CHECK(r == VGK_PCI_SCAN_INCOMPLETE,
+          "root-bus configuration read failure must be reported");
+    CHECK(count == 2U && out[1].bus == 2U,
+          "valid bridge and child inventory must survive root-bus read failure");
+    check_clean(&m);
+
+    /* A failed child-bus scan retains other readable devices on that bus. */
+    setup(&io, &m);
+    add_bridge(&m, 0U, 1U, 0U, 2U, 2U);
+    add_device(&m, 2U, 1U, 0U, 0x02U, 0U, 0U, 0U);
+    add_device(&m, 2U, 2U, 0U, 0x02U, 0U, 0U, 0U);
+    m.fail_config_read = 1;
+    m.fail_read_bus = 2U; m.fail_read_device = 2U; m.fail_read_offset = 0U;
+    r = vgk_pci_scan_topology_mech1(&io, 0U, 0U, 2U, out, 16U, &count);
+    CHECK(r == VGK_PCI_SCAN_INCOMPLETE,
+          "child-bus configuration read failure must be reported");
+    CHECK(count == 2U && out[1].bus == 2U && out[1].device == 1U,
+          "child-bus partial inventory must be preserved");
+    check_clean(&m);
+
+    /* A failed begin_transaction is not paired with end_transaction. */
+    setup(&io, &m);
+    add_device(&m, 0U, 1U, 0U, 0x02U, 0U, 0U, 0U);
+    m.fail_begin_call = 1U;
+    r = vgk_pci_scan_topology_mech1(&io, 0U, 0U, 0U, out, 16U, &count);
+    CHECK(r == VGK_PCI_SCAN_INCOMPLETE && count == 0U,
+          "transaction begin failure must make scan incomplete");
+    check_clean(&m);
+
+    /* A failed CF8 selector write must close the opened transaction. */
+    setup(&io, &m);
+    add_device(&m, 0U, 1U, 0U, 0x02U, 0U, 0U, 0U);
+    m.fail_address_write = 1;
+    m.fail_write_bus = 0U; m.fail_write_device = 1U; m.fail_write_offset = 0U;
+    r = vgk_pci_scan_topology_mech1(&io, 0U, 0U, 0U, out, 16U, &count);
+    CHECK(r == VGK_PCI_SCAN_INCOMPLETE && count == 0U,
+          "CF8 selector write failure must make scan incomplete");
+    check_clean(&m);
+
     /* Non-PCI-to-PCI bridge class is not traversed. */
     setup(&io, &m); add_device(&m, 0, 1, 0, 0x06, 0x07, 0, 0x00020200U);
     r = vgk_pci_scan_topology_mech1(&io, 0, 0, 2, out, 16, &count);
@@ -225,6 +288,6 @@ int main(void) {
     check_clean(&m);
 
     if (failures) return 1;
-    puts("OK: nested, sibling, malformed, read-failure, maximum-depth and full-queue PCI bridge topologies");
+    puts("OK: nested, sibling, malformed, read-failure, transaction-failure, maximum-depth and full-queue PCI bridge topologies");
     return 0;
 }
