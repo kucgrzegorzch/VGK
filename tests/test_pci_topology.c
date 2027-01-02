@@ -6,83 +6,147 @@ static unsigned failures;
 #define CHECK(x, m) do { if (!(x)) { puts("FAIL: " m); ++failures; } } while (0)
 
 typedef struct {
+    uint8_t bus, device, function;
+    uint16_t vendor, product;
+    uint8_t class_code, subclass, header_type;
+    uint32_t bus_numbers;
+} MOCK_DEVICE;
+
+typedef struct {
     uint32_t selector;
     int critical;
-    int bad_bridge_read;
     unsigned config_writes;
+    MOCK_DEVICE devices[16];
+    size_t device_count;
+    int fail_bus_read;
+    uint8_t fail_bus, fail_device;
 } MOCK;
 
+static MOCK_DEVICE *find_device(MOCK *m, uint8_t bus, uint8_t device, uint8_t function) {
+    for (size_t i = 0; i < m->device_count; ++i)
+        if (m->devices[i].bus == bus && m->devices[i].device == device &&
+            m->devices[i].function == function) return &m->devices[i];
+    return 0;
+}
+static void add_device(MOCK *m, uint8_t bus, uint8_t dev, uint8_t fn,
+                       uint8_t cls, uint8_t sub, uint8_t header, uint32_t buses) {
+    MOCK_DEVICE *d = &m->devices[m->device_count++];
+    *d = (MOCK_DEVICE){bus, dev, fn, 0x8086U, (uint16_t)(0x1000U + dev),
+                       cls, sub, header, buses};
+}
 static int begin(void *p, uintptr_t *s) {
-    MOCK *m=p; if (m->critical || !s) return -1;
-    m->critical=1; *s=0x71U; return 0;
+    MOCK *m = p; if (m->critical || !s) return -1;
+    m->critical = 1; *s = 0x71U; return 0;
 }
 static void end(void *p, uintptr_t s) {
-    MOCK *m=p; if (s!=0x71U) ++failures; m->critical=0;
+    MOCK *m = p; if (s != 0x71U) ++failures; m->critical = 0;
 }
 static int write_port(void *p, uint16_t port, uint32_t v) {
-    MOCK *m=p; if (!m->critical || port!=0xCF8U) return -1;
-    m->selector=v; return 0;
+    MOCK *m = p; if (!m->critical || port != 0xCF8U) return -1;
+    m->selector = v; return 0;
 }
 static int read_port(void *p, uint16_t port, uint32_t *v) {
-    MOCK *m=p; uint8_t b,d,f; uint16_t o;
-    if (!m->critical || port!=0xCFCU || !v) return -1;
-    b=(uint8_t)(m->selector>>16); d=(uint8_t)((m->selector>>11)&31U);
-    f=(uint8_t)((m->selector>>8)&7U); o=(uint16_t)(m->selector&0xFCU);
-    *v=UINT32_MAX;
-    if (b==0U && d==1U && f==0U) {
-        if (o==0U) *v=0x11118086U;
-        else if (o==8U) *v=0x06040001U;
-        else if (o==12U) *v=0x00010000U;
-        else if (o==0x18U) {
-            if (m->bad_bridge_read) return -1;
-            *v=0x00020200U; /* primary 0, secondary 2, subordinate 2 */
-        } else return -1;
-    } else if (b==2U && d==3U && f==0U) {
-        if (o==0U) *v=0x22228086U;
-        else if (o==8U) *v=0x02000001U;
-        else if (o==12U) *v=0U;
-        else return -1;
-    } else if (o!=0U) return -1;
+    MOCK *m = p; uint8_t b, d, f; uint16_t o; MOCK_DEVICE *dev;
+    if (!m->critical || port != 0xCFCU || !v) return -1;
+    b = (uint8_t)(m->selector >> 16);
+    d = (uint8_t)((m->selector >> 11) & 31U);
+    f = (uint8_t)((m->selector >> 8) & 7U);
+    o = (uint16_t)(m->selector & 0xFCU);
+    dev = find_device(m, b, d, f);
+    *v = UINT32_MAX;
+    if (!dev) return o == 0U ? 0 : -1;
+    if (o == 0U) *v = ((uint32_t)dev->product << 16) | dev->vendor;
+    else if (o == 8U) *v = ((uint32_t)dev->class_code << 24) |
+                             ((uint32_t)dev->subclass << 16);
+    else if (o == 12U) *v = (uint32_t)dev->header_type << 16;
+    else if (o == 0x18U) {
+        if (m->fail_bus_read && b == m->fail_bus && d == m->fail_device) return -1;
+        *v = dev->bus_numbers;
+    } else return -1;
     return 0;
 }
 static void setup(VGK_PCI_CONFIG_IO *io, MOCK *m) {
-    memset(m,0,sizeof(*m)); io->context=m; io->write_port32=write_port;
-    io->read_port32=read_port; io->begin_transaction=begin; io->end_transaction=end;
+    memset(m, 0, sizeof(*m));
+    io->context = m; io->write_port32 = write_port; io->read_port32 = read_port;
+    io->begin_transaction = begin; io->end_transaction = end;
 }
-
+static void add_bridge(MOCK *m, uint8_t bus, uint8_t dev, uint8_t primary,
+                       uint8_t secondary, uint8_t subordinate) {
+    uint32_t numbers = (uint32_t)primary | ((uint32_t)secondary << 8) |
+                       ((uint32_t)subordinate << 16);
+    add_device(m, bus, dev, 0U, 0x06U, 0x04U, 0U, numbers);
+}
+static void check_clean(const MOCK *m) {
+    CHECK(m->config_writes == 0U, "configuration data writes must never occur");
+    CHECK(!m->critical, "configuration transaction must always be closed");
+}
 int main(void) {
-    VGK_PCI_CONFIG_IO io; MOCK mock; VGK_PCI_DEVICE devices[8]; size_t count=0;
-    VGK_PCI_SCAN_RESULT r;
-    setup(&io,&mock);
-    r=vgk_pci_scan_topology_mech1(&io,0U,0U,2U,devices,8U,&count);
-    CHECK(r==VGK_PCI_SCAN_OK,"valid bridge topology should complete");
-    CHECK(count==2U,"root and secondary bus devices should be retained");
-    CHECK(devices[0].bus==0U && devices[0].class_code==0x06U,
-          "root bridge identity missing");
-    CHECK(devices[1].bus==2U && devices[1].device==3U,
-          "secondary bus device missing");
-    CHECK(mock.config_writes==0U && !mock.critical,
-          "configuration data write or unbalanced transaction detected");
+    VGK_PCI_CONFIG_IO io; MOCK m; VGK_PCI_DEVICE out[16]; size_t count; VGK_PCI_SCAN_RESULT r;
 
-    setup(&io,&mock); mock.bad_bridge_read=1;
-    r=vgk_pci_scan_topology_mech1(&io,0U,0U,2U,devices,8U,&count);
-    CHECK(r==VGK_PCI_SCAN_INCOMPLETE,"bridge register read error must be incomplete");
-    CHECK(count==1U,"partial root inventory should be preserved");
+    /* Nested bridge: 0 -> 2, then 2 -> 3. */
+    setup(&io, &m); add_bridge(&m, 0, 1, 0, 2, 4);
+    add_bridge(&m, 2, 1, 2, 3, 4); add_device(&m, 3, 4, 0, 0x02, 0, 0, 0);
+    r = vgk_pci_scan_topology_mech1(&io, 0, 0, 4, out, 16, &count);
+    CHECK(r == VGK_PCI_SCAN_OK, "nested bridge topology should complete");
+    CHECK(count == 3U, "nested bridge and endpoint inventory count");
+    CHECK(out[2].bus == 3U && out[2].device == 4U, "nested endpoint missing");
+    check_clean(&m);
 
-    setup(&io,&mock);
-    r=vgk_pci_scan_topology_mech1(&io,0U,0U,1U,devices,8U,&count);
-    CHECK(r==VGK_PCI_SCAN_INCOMPLETE,"child range outside parent must be rejected");
-    CHECK(count==1U,"invalid child must not be scanned");
+    /* Sibling bridges with disjoint ranges. */
+    setup(&io, &m); add_bridge(&m, 0, 1, 0, 2, 2);
+    add_bridge(&m, 0, 2, 0, 4, 4);
+    add_device(&m, 2, 3, 0, 0x02, 0, 0, 0);
+    add_device(&m, 4, 3, 0, 0x02, 0, 0, 0);
+    r = vgk_pci_scan_topology_mech1(&io, 0, 0, 4, out, 16, &count);
+    CHECK(r == VGK_PCI_SCAN_OK, "disjoint sibling bridges should complete");
+    CHECK(count == 4U, "both sibling buses should be scanned");
+    check_clean(&m);
 
-    setup(&io,&mock);
-    r=vgk_pci_scan_topology_mech1(&io,1U,0U,2U,devices,8U,&count);
-    CHECK(r==VGK_PCI_SCAN_UNSUPPORTED_SEGMENT,"nonzero segment must be rejected");
+    /* Sibling overlap must be rejected before the overlapping child is queued. */
+    setup(&io, &m); add_bridge(&m, 0, 1, 0, 2, 4);
+    add_bridge(&m, 0, 2, 0, 3, 5);
+    r = vgk_pci_scan_topology_mech1(&io, 0, 0, 5, out, 16, &count);
+    CHECK(r == VGK_PCI_SCAN_INCOMPLETE, "overlapping sibling ranges must be incomplete");
+    CHECK(count == 2U, "overlapping child must not be scanned");
+    check_clean(&m);
 
-    setup(&io,&mock);
-    r=vgk_pci_scan_topology_mech1(&io,0U,0U,2U,devices,1U,&count);
-    CHECK(r==VGK_PCI_SCAN_CAPACITY,"output capacity must be enforced");
+    /* Incorrect primary bus number. */
+    setup(&io, &m); add_bridge(&m, 0, 1, 1, 2, 2);
+    r = vgk_pci_scan_topology_mech1(&io, 0, 0, 2, out, 16, &count);
+    CHECK(r == VGK_PCI_SCAN_INCOMPLETE, "incorrect primary bus must be rejected");
+    CHECK(count == 1U, "invalid bridge child must not be scanned");
+
+    /* Secondary zero and subordinate below secondary. */
+    setup(&io, &m); add_bridge(&m, 0, 1, 0, 0, 2);
+    r = vgk_pci_scan_topology_mech1(&io, 0, 0, 2, out, 16, &count);
+    CHECK(r == VGK_PCI_SCAN_INCOMPLETE, "secondary bus zero must be rejected");
+    setup(&io, &m); add_bridge(&m, 0, 1, 0, 2, 1);
+    r = vgk_pci_scan_topology_mech1(&io, 0, 0, 2, out, 16, &count);
+    CHECK(r == VGK_PCI_SCAN_INCOMPLETE, "subordinate below secondary must be rejected");
+
+    /* A lower-level bridge read failure preserves the partial inventory. */
+    setup(&io, &m); add_bridge(&m, 0, 1, 0, 2, 2);
+    add_bridge(&m, 2, 1, 2, 3, 3);
+    m.fail_bus_read = 1; m.fail_bus = 2; m.fail_device = 1;
+    r = vgk_pci_scan_topology_mech1(&io, 0, 0, 3, out, 16, &count);
+    CHECK(r == VGK_PCI_SCAN_INCOMPLETE, "lower-level bridge read failure must be incomplete");
+    CHECK(count == 2U, "partial inventory must be retained after lower-level failure");
+    check_clean(&m);
+
+    /* Non-PCI-to-PCI bridge class is not traversed. */
+    setup(&io, &m); add_device(&m, 0, 1, 0, 0x06, 0x07, 0, 0x00020200U);
+    r = vgk_pci_scan_topology_mech1(&io, 0, 0, 2, out, 16, &count);
+    CHECK(r == VGK_PCI_SCAN_OK && count == 1U, "other bridge class must not be traversed");
+
+    setup(&io, &m); add_bridge(&m, 0, 1, 0, 2, 2);
+    r = vgk_pci_scan_topology_mech1(&io, 0, 0, 2, out, 1, &count);
+    CHECK(r == VGK_PCI_SCAN_CAPACITY, "output capacity must be enforced");
+
+    setup(&io, &m); add_bridge(&m, 0, 1, 0, 2, 2);
+    r = vgk_pci_scan_topology_mech1(&io, 1, 0, 2, out, 16, &count);
+    CHECK(r == VGK_PCI_SCAN_UNSUPPORTED_SEGMENT, "nonzero segment must be rejected");
 
     if (failures) return 1;
-    puts("OK: read-only PCI bridge traversal basic topology and failure bounds");
+    puts("OK: nested, sibling, malformed and read-failure PCI bridge topologies");
     return 0;
 }
