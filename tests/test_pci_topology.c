@@ -181,6 +181,25 @@ int main(void) {
           "later disjoint sibling must be traversed after an overlapping range");
     check_clean(&m);
 
+    /* Every member of a mutually overlapping sibling set is rejected, not first-wins. */
+    setup(&io, &m);
+    add_bridge(&m, 0U, 1U, 0U, 2U, 4U);
+    add_bridge(&m, 0U, 2U, 0U, 4U, 6U);
+    add_bridge(&m, 0U, 3U, 0U, 5U, 7U);
+    add_bridge(&m, 0U, 4U, 0U, 8U, 8U); /* independent range */
+    add_device(&m, 2U, 1U, 0U, 0x02U, 0U, 0U, 0U);
+    add_device(&m, 4U, 1U, 0U, 0x02U, 0U, 0U, 0U);
+    add_device(&m, 5U, 1U, 0U, 0x02U, 0U, 0U, 0U);
+    add_device(&m, 8U, 1U, 0U, 0x02U, 0U, 0U, 0U);
+    r = vgk_pci_scan_topology_mech1(&io, 0U, 0U, 8U, out, 16U, &count);
+    CHECK(r == VGK_PCI_SCAN_INCOMPLETE,
+          "all overlapping siblings must make the topology incomplete");
+    CHECK(count == 5U,
+          "all members of an overlapping sibling set must be rejected together");
+    CHECK(out[4].bus == 8U,
+          "independent disjoint sibling must remain traversable after conflict set");
+    check_clean(&m);
+
     /* A nested bridge that points back to an already visited bus is rejected. */
     setup(&io, &m); add_bridge(&m, 0, 1, 0, 2, 4);
     add_bridge(&m, 2, 1, 2, 3, 4);
