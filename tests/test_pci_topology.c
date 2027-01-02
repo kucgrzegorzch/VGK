@@ -79,6 +79,14 @@ static void add_bridge(MOCK *m, uint8_t bus, uint8_t dev, uint8_t primary,
                        ((uint32_t)subordinate << 16);
     add_device(m, bus, dev, 0U, 0x06U, 0x04U, 0U, numbers);
 }
+static void add_bridge_function(MOCK *m, uint8_t bus, uint8_t dev,
+                                  uint8_t fn, uint8_t primary,
+                                  uint8_t secondary, uint8_t subordinate,
+                                  uint8_t header) {
+    uint32_t numbers = (uint32_t)primary | ((uint32_t)secondary << 8) |
+                       ((uint32_t)subordinate << 16);
+    add_device(m, bus, dev, fn, 0x06U, 0x04U, header, numbers);
+}
 static void check_clean(const MOCK *m) {
     CHECK(m->config_writes == 0U, "configuration data writes must never occur");
     CHECK(!m->critical, "configuration transaction must always be closed");
@@ -183,6 +191,26 @@ int main(void) {
               "maximum-depth traversal must inventory all bridges and endpoint");
         CHECK(deep_out[count - 1U].bus == 255U,
               "maximum-depth endpoint on bus 255 must be found");
+    }
+    check_clean(&m);
+
+    /* Fill the traversal queue: root bus plus 255 distinct child buses. */
+    setup(&io, &m);
+    for (uint16_t child = 1U; child <= 255U; ++child) {
+        uint8_t dev = (uint8_t)((child - 1U) / 8U);
+        uint8_t fn = (uint8_t)((child - 1U) % 8U);
+        uint8_t header = fn == 0U ? 0x80U : 0U;
+        add_bridge_function(&m, 0U, dev, fn, 0U,
+                            (uint8_t)child, (uint8_t)child, header);
+    }
+    {
+        VGK_PCI_DEVICE queue_out[300];
+        r = vgk_pci_scan_topology_mech1(
+            &io, 0U, 0U, 255U, queue_out, 300U, &count);
+        CHECK(r == VGK_PCI_SCAN_OK,
+              "queue must accept all 255 child buses plus the root task");
+        CHECK(count == 255U,
+              "full-width topology must inventory all 255 root bridges");
     }
     check_clean(&m);
 
