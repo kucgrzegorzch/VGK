@@ -94,21 +94,36 @@ VGK_PCI_SCAN_RESULT vgk_pci_scan_topology_mech1(
                 continue;
             }
 
-            for (size_t j = 0U; j < sibling_count; ++j) {
-                if (!(subordinate < siblings[j].lower ||
-                      secondary > siblings[j].upper)) {
+            {
+                int overlap = 0;
+                for (size_t j = 0U; j < sibling_count; ++j) {
+                    if (!(subordinate < siblings[j].lower ||
+                          secondary > siblings[j].upper)) {
+                        overlap = 1;
+                        break;
+                    }
+                }
+                if (overlap) {
                     incomplete = 1;
-                    break;
+                    continue;
                 }
             }
             if (sibling_count >= sizeof(siblings) / sizeof(siblings[0])) {
                 incomplete = 1;
                 continue;
             }
+            for (uint16_t bus = secondary; bus <= subordinate; ++bus) {
+                if (visited[bus]) {
+                    incomplete = 1;
+                    break;
+                }
+            }
+            if (incomplete && visited[secondary]) {
+                continue;
+            }
             siblings[sibling_count++] = (BUS_RANGE){secondary, subordinate};
 
-            if (visited[secondary] || tail >= VGK_PCI_BUS_COUNT ||
-                task.depth >= 255U) {
+            if (tail >= VGK_PCI_BUS_COUNT || task.depth >= 255U) {
                 incomplete = 1;
                 continue;
             }
