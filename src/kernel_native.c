@@ -1,4 +1,5 @@
 #include <stdint.h>
+#include <stddef.h>
 #include "vgk_boot_info.h"
 #include "vgk_acpi.h"
 #include "vgk_memory.h"
@@ -12,6 +13,8 @@
 #include "vgk_idtr.h"
 #include "vgk_exception.h"
 #include "vgk_paging_state.h"
+#include "vgk_pci_config.h"
+#include "vgk_pci_scan.h"
 
 #define COM1_PORT 0x3F8U
 #define VGK_X86_64_LOW_CANONICAL_LIMIT (UINT64_C(1) << 47)
@@ -1202,6 +1205,56 @@ void vgk_kernel_main(const VGK_BOOT_INFO *boot_info)
         }
         serial_write("VGK: QEMU PAGING STATE CAPTURE PASS\r\n");
         serial_write("VGK: QEMU PAGING STATE READ-ONLY STABILITY PASS\r\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+#endif
+
+#ifdef VGK_QEMU_PCI_SCAN_TEST
+    {
+        VGK_PCI_CONFIG_IO pci_io;
+        VGK_PCI_DEVICE devices[256];
+        size_t device_count = 0U;
+        VGK_PCI_SCAN_RESULT scan_result;
+
+        serial_write("VGK: QEMU PCI Mechanism 1 scan started on bus 0.\\r\\n");
+        if (vgk_pci_config_x86_initialize(&pci_io) != 0) {
+            serial_write("VGK: QEMU PCI MECH1 INIT FAIL\\r\\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+
+        scan_result = vgk_pci_scan_bus_mech1(
+            &pci_io, 0U, 0U, devices,
+            sizeof(devices) / sizeof(devices[0]), &device_count);
+        if (scan_result != VGK_PCI_SCAN_OK || device_count == 0U) {
+            serial_write("VGK: QEMU PCI MECH1 SCAN FAIL result=");
+            serial_write_hex((uint64_t)(int64_t)scan_result);
+            serial_write(" count=");
+            serial_write_hex((uint64_t)device_count);
+            serial_write("\\r\\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+
+        serial_write("VGK: QEMU PCI bus 0 functions found=");
+        serial_write_hex((uint64_t)device_count);
+        serial_write("\\r\\n");
+        for (size_t i = 0U; i < device_count && i < 16U; ++i) {
+            serial_write("VGK: PCI BDF=");
+            serial_write_hex(devices[i].bus);
+            serial_write(":");
+            serial_write_hex(devices[i].device);
+            serial_write(".");
+            serial_write_hex(devices[i].function);
+            serial_write(" VID=");
+            serial_write_hex(devices[i].vendor_id);
+            serial_write(" DID=");
+            serial_write_hex(devices[i].device_id);
+            serial_write(" CLASS=");
+            serial_write_hex(devices[i].class_code);
+            serial_write(":");
+            serial_write_hex(devices[i].subclass);
+            serial_write("\\r\\n");
+        }
+        serial_write("VGK: QEMU PCI MECH1 SCAN PASS\\r\\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
 #endif
