@@ -39,11 +39,11 @@ Mock transportu zlicza próby zapisu do portu danych PCI (CFC), więc kontrola b
 
 ## Stan pozostałych testów CI
 
-Workflow **VGK Native UEFI Stage 0**, run [53309083582](https://github.com/kucgrzegorzch/VGK/actions/runs/53309083582), dla tego samego commitu jest nadal **IN_PROGRESS**. Kroki kompilacji, walidacji obrazu oraz wcześniejsze testy QEMU PCI Mechanism 1 zakończyły się powodzeniem; w chwili aktualizacji dokumentu trwał kontrolowany test page fault. Nie przypisuje się całemu workflow wyniku końcowego.
+Workflow **VGK Native UEFI Stage 0**, run [53309083582](https://github.com/kucgrzegorzch/VGK/actions/runs/53309083582), dla tego samego commitu jest nadal **IN_PROGRESS**. Kroki kompilacji, walidacji obrazu oraz wcześniejsze testy QEMU PCI Mechanism 1 zakończyły się powodzeniem; w chwili aktualizacji dokumentu trwał kontrolowany test page fault. Workflow zakończył się **SUCCESS** (run 53309083582). Potwierdza to zgodność zmian na tym commicie z pełnym zestawem kroków UEFI Stage 0; nie jest to jednak test QEMU topologii mostków.
 
 ## Testy i ograniczenia nadal otwarte
 
-- Dodać jednoznaczny przypadek zakresu mostka podrzędnego wychodzącego poza zakres rodzica.
+- Dodano test hostowy zakresu mostka podrzędnego wychodzącego poza zakres rodzica; wynik CI dla najnowszego commitu jest jeszcze oczekiwany.
 - Uzupełnić analizę i testy granic kolejki oraz głębokości.
 - Przygotować test QEMU z jawnie skonfigurowanym mostkiem PCI i asercjami konkretnych magistral/urządzeń. Dotychczasowy test QEMU Mechanism 1 skanuje magistralę 0 i nie dowodzi przechodzenia przez mostki.
 - Po zakończeniu workflow UEFI odnotować jego końcowy wynik.
