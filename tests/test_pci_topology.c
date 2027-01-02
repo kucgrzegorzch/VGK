@@ -211,8 +211,8 @@ int main(void) {
     add_device(&m, 0U, 1U, 0U, 0x02U, 0U, 0U, 0U);
     m.fail_begin_call = 1U;
     r = vgk_pci_scan_topology_mech1(&io, 0U, 0U, 0U, out, 16U, &count);
-    CHECK(r == VGK_PCI_SCAN_INCOMPLETE && count == 0U,
-          "transaction begin failure must make scan incomplete");
+    CHECK(r == VGK_PCI_SCAN_INCOMPLETE && count == 1U,
+          "transaction begin failure must report incomplete and retain later devices");
     check_clean(&m);
 
     /* A failed CF8 selector write must close the opened transaction. */
