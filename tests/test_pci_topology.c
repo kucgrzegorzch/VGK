@@ -237,6 +237,28 @@ int main(void) {
           "CF8 selector write failure must make scan incomplete");
     check_clean(&m);
 
+    /* A bridge on a nonzero function is traversed only when function 0 is multifunction. */
+    setup(&io, &m);
+    add_device(&m, 0U, 1U, 0U, 0x02U, 0U, 0x80U, 0U);
+    add_bridge_function(&m, 0U, 1U, 1U, 0U, 2U, 2U, 0U);
+    add_device(&m, 2U, 1U, 0U, 0x02U, 0U, 0U, 0U);
+    r = vgk_pci_scan_topology_mech1(&io, 0U, 0U, 2U, out, 16U, &count);
+    CHECK(r == VGK_PCI_SCAN_OK && count == 3U,
+          "bridge on multifunction device function 1 must be traversed");
+    CHECK(out[1].function == 1U && out[2].bus == 2U,
+          "multifunction bridge function and child endpoint must be inventoried");
+    check_clean(&m);
+
+    /* A function-1 bridge must be ignored when function 0 is not multifunction. */
+    setup(&io, &m);
+    add_device(&m, 0U, 1U, 0U, 0x02U, 0U, 0x00U, 0U);
+    add_bridge_function(&m, 0U, 1U, 1U, 0U, 2U, 2U, 0U);
+    add_device(&m, 2U, 1U, 0U, 0x02U, 0U, 0U, 0U);
+    r = vgk_pci_scan_topology_mech1(&io, 0U, 0U, 2U, out, 16U, &count);
+    CHECK(r == VGK_PCI_SCAN_OK && count == 1U && out[0].function == 0U,
+          "function 1 must not be inspected when function 0 is not multifunction");
+    check_clean(&m);
+
     /* Non-PCI-to-PCI bridge class is not traversed. */
     setup(&io, &m); add_device(&m, 0, 1, 0, 0x06, 0x07, 0, 0x00020200U);
     r = vgk_pci_scan_topology_mech1(&io, 0, 0, 2, out, 16, &count);
