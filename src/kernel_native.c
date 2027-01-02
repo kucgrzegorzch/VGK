@@ -1216,9 +1216,9 @@ void vgk_kernel_main(const VGK_BOOT_INFO *boot_info)
         size_t device_count = 0U;
         VGK_PCI_SCAN_RESULT scan_result;
 
-        serial_write("VGK: QEMU PCI Mechanism 1 scan started on bus 0.\\r\\n");
+        serial_write("VGK: QEMU PCI Mechanism 1 scan started on bus 0.\r\n");
         if (vgk_pci_config_x86_initialize(&pci_io) != 0) {
-            serial_write("VGK: QEMU PCI MECH1 INIT FAIL\\r\\n");
+            serial_write("VGK: QEMU PCI MECH1 INIT FAIL\r\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
 
@@ -1230,13 +1230,13 @@ void vgk_kernel_main(const VGK_BOOT_INFO *boot_info)
             serial_write_hex((uint64_t)(int64_t)scan_result);
             serial_write(" count=");
             serial_write_hex((uint64_t)device_count);
-            serial_write("\\r\\n");
+            serial_write("\r\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
 
         serial_write("VGK: QEMU PCI bus 0 functions found=");
         serial_write_hex((uint64_t)device_count);
-        serial_write("\\r\\n");
+        serial_write("\r\n");
         for (size_t i = 0U; i < device_count && i < 16U; ++i) {
             serial_write("VGK: PCI BDF=");
             serial_write_hex(devices[i].bus);
@@ -1252,9 +1252,9 @@ void vgk_kernel_main(const VGK_BOOT_INFO *boot_info)
             serial_write_hex(devices[i].class_code);
             serial_write(":");
             serial_write_hex(devices[i].subclass);
-            serial_write("\\r\\n");
+            serial_write("\r\n");
         }
-        serial_write("VGK: QEMU PCI MECH1 SCAN PASS\\r\\n");
+        serial_write("VGK: QEMU PCI MECH1 SCAN PASS\r\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
 #endif
