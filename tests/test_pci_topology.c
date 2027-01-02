@@ -204,20 +204,20 @@ int main(void) {
     setup(&io, &m);
     add_bridge(&m, 0U, 1U, 7U, 5U, 6U); /* invalid primary */
     add_device(&m, 0U, 2U, 0U, 0x06U, 0x04U, 0x00U, 0U); /* wrong header */
-    add_bridge(&m, 0U, 3U, 0U, 2U, 3U); /* valid branch */
-    add_bridge(&m, 2U, 1U, 9U, 3U, 3U); /* invalid child primary */
+    add_bridge(&m, 0U, 3U, 0U, 2U, 2U); /* branch with malformed child bridge */
+    add_bridge(&m, 0U, 4U, 0U, 3U, 3U); /* independent valid sibling branch */
+    add_bridge(&m, 2U, 1U, 9U, 5U, 5U); /* invalid child primary */
     add_device(&m, 2U, 2U, 0U, 0x02U, 0U, 0U, 0U);
     add_device(&m, 3U, 1U, 0U, 0x02U, 0U, 0U, 0U);
     r = vgk_pci_scan_topology_mech1(&io, 0U, 0U, 6U, out, 16U, &count);
     CHECK(r == VGK_PCI_SCAN_INCOMPLETE,
           "multiple independent malformed bridges must report incomplete");
-    printf("DEBUG multiple-error count=%zu\\n", count);
-    for (size_t debug_i = 0U; debug_i < count; ++debug_i)
-        printf("DEBUG device[%zu]=%u:%u:%u\\n", debug_i, out[debug_i].bus, out[debug_i].device, out[debug_i].function);
-    CHECK(count == 6U,
+    CHECK(count == 7U,
           "valid branch and readable devices must remain in partial inventory");
-    CHECK(out[4].bus == 2U && out[4].device == 2U,
-          "readable endpoint on valid child bus must be retained");
+    CHECK(out[5].bus == 2U && out[5].device == 2U,
+          "readable endpoint on partially malformed child bus must be retained");
+    CHECK(out[6].bus == 3U && out[6].device == 1U,
+          "independent valid sibling branch must still be traversed");
     check_clean(&m);
 
     /* A lower-level bridge read failure preserves the partial inventory. */
