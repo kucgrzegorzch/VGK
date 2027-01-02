@@ -125,3 +125,14 @@ Test hostowy dla commitu `fcea13e`, workflow [53312711035](https://github.com/ku
 Workflow UEFI Stage 0 [53312711036](https://github.com/kucgrzegorzch/VGK/actions/runs/53312711036) został uruchomiony dla tego commitu i w chwili zapisu dokumentacji nadal trwał. Nie przypisuję mu wyniku końcowego ani nie uznaję jeszcze za potwierdzenie QEMU dla tego commitu.
 
 **Kontrola zgodności:** dotknięte są reguły enumeracji funkcji PCI i rozpoznawania mostków w urządzeniach wielofunkcyjnych. Nietknięte pozostają rozruch, UEFI, ABI, pamięć i stronicowanie, APIC, DMA, sterowniki, IOS, UI, identyfikacja projektu, własność oraz zasady wydań. Nie dodano zapisów konfiguracyjnych ani aktywacji urządzeń.
+
+
+## Jawny niezerowy numer magistrali głównej i granica zakresu głównego
+
+Dodano testy dla interfejsu, który przyjmuje jawny numer magistrali głównej i jej maksymalny numer subordinate:
+- poprawna topologia rozpoczynająca się od magistrali 10, z mostkiem 10→11 i urządzeniem końcowym na magistrali 11, musi zostać poprawnie zinwentaryzowana;
+- mostek na magistrali 10, który deklaruje zakres 11–13 przy limicie głównym 12, musi zostać odrzucony jako niekompletny i nie może spowodować skanowania magistrali poza zakresem.
+
+Test hostowy dla commitu `556e7ac`, workflow [53312888613](https://github.com/kucgrzegorzch/VGK/actions/runs/53312888613), zakończył się **SUCCESS**. Obejmuje kompilację z ostrymi ostrzeżeniami, nowe testy topologii i regresję skanera pojedynczej magistrali. UEFI Stage 0 [53312888515](https://github.com/kucgrzegorzch/VGK/actions/runs/53312888515) podczas aktualizacji nadal wykonywał początkowe kroki instalacji narzędzi; nie ma jeszcze końcowego wyniku dla tego commitu.
+
+**Kontrola zgodności:** dotknięte są parametry jawnego punktu startu enumeracji PCI i ograniczenie zakresu magistral podrzędnych. Nietknięte pozostają UEFI/rozruch, ABI, pamięć i stronicowanie, APIC, DMA, sterowniki, IOS, UI, identyfikacja projektu, własność i zasady wydań. Brak zapisów PCI, aktywacji urządzeń, BAR sizing, MMIO i DMA.
