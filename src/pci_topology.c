@@ -77,6 +77,12 @@ VGK_PCI_SCAN_RESULT vgk_pci_scan_topology_mech1(
                 device->subclass != VGK_PCI_BRIDGE_SUBCLASS)
                 continue;
 
+            /* PCI-to-PCI bridges use Type 1 configuration headers. */
+            if ((device->header_type & UINT8_C(0x7F)) != UINT8_C(0x01)) {
+                incomplete = 1;
+                continue;
+            }
+
             if (vgk_pci_config_mech1_read32(
                     io, segment, task.bus, device->device, device->function,
                     VGK_PCI_BUS_NUMBERS_OFFSET, &numbers) != VGK_PCI_CONFIG_OK) {
