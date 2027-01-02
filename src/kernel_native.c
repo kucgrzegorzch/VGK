@@ -1269,9 +1269,9 @@ void vgk_kernel_main(const VGK_BOOT_INFO *boot_info)
         VGK_PCI_SCAN_RESULT scan_result;
         int bridge_found = 0;
 
-        serial_write("VGK: QEMU PCI bridge topology scan started.\\r\\n");
+        serial_write("VGK: QEMU PCI bridge topology scan started.\r\n");
         if (vgk_pci_config_x86_initialize(&pci_io) != 0) {
-            serial_write("VGK: QEMU PCI BRIDGE INIT FAIL\\r\\n");
+            serial_write("VGK: QEMU PCI BRIDGE INIT FAIL\r\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
 
@@ -1283,7 +1283,7 @@ void vgk_kernel_main(const VGK_BOOT_INFO *boot_info)
             serial_write_hex((uint64_t)(int64_t)scan_result);
             serial_write(" count=");
             serial_write_hex((uint64_t)device_count);
-            serial_write("\\r\\n");
+            serial_write("\r\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
 
@@ -1298,14 +1298,14 @@ void vgk_kernel_main(const VGK_BOOT_INFO *boot_info)
             serial_write_hex((uint64_t)bridge_found);
             serial_write(" downstream=");
             serial_write_hex((uint64_t)downstream_count);
-            serial_write("\\r\\n");
+            serial_write("\r\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
 
         serial_write("VGK: QEMU PCI BRIDGE FOUND; downstream functions=");
         serial_write_hex((uint64_t)downstream_count);
-        serial_write("\\r\\n");
-        serial_write("VGK: QEMU PCI BRIDGE TOPOLOGY PASS\\r\\n");
+        serial_write("\r\n");
+        serial_write("VGK: QEMU PCI BRIDGE TOPOLOGY PASS\r\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
 #endif
