@@ -112,3 +112,16 @@ W każdym przypadku sprawdzana jest zachowana inwentaryzacja i poprawne zamknię
 Dla commitu `2425a2f7` dodano test, w którym na magistrali głównej znajduje się błędny mostek obok prawidłowego mostka. Oczekiwany wynik to `INCOMPLETE`, ale urządzenie za prawidłowym mostkiem musi nadal znaleźć się w częściowej inwentaryzacji. Test hostowy [53312413994](https://github.com/kucgrzegorzch/VGK/actions/runs/53312413994) zakończył się **SUCCESS**; integracja APIC MMIO [53312413968](https://github.com/kucgrzegorzch/VGK/actions/runs/53312413968) również **SUCCESS**. UEFI Stage 0 [53312414010](https://github.com/kucgrzegorzch/VGK/actions/runs/53312414010) podczas aktualizacji dokumentu nadal wykonywał krok uruchomienia jądra w QEMU — nie oznaczono go jako zakończonego.
 
 **Kontrola zgodności:** zmieniono wyłącznie testy hostowe przechodzenia przez mostki PCI. Dotknięte obszary: zachowanie wyniku `CAPACITY`, częściowa inwentaryzacja i kontynuacja skanowania niezależnej prawidłowej gałęzi topologii. Nietknięte: ścieżka rozruchowa, firmware UEFI, ABI startowe, zarządzanie pamięcią, stronicowanie, APIC, DMA, sterowniki, IOS, UI, identyfikacja projektu, własność i zasady wydań. Nie dodano zapisów PCI ani aktywacji urządzeń.
+
+
+## Funkcje wielofunkcyjne — wykrywanie mostków poza funkcją 0
+
+Dodano dwa testy regresyjne dla reguły skanowania funkcji PCI:
+- mostek w funkcji 1 jest wykrywany i przechodzony, jeżeli funkcja 0 tego samego urządzenia ma ustawiony bit wielofunkcyjności;
+- mostek w funkcji 1 nie może zostać wykryty ani przechodzony, jeżeli funkcja 0 nie deklaruje urządzenia wielofunkcyjnego.
+
+Test hostowy dla commitu `fcea13e`, workflow [53312711035](https://github.com/kucgrzegorzch/VGK/actions/runs/53312711035), zakończył się **SUCCESS** (kompilacja z `-Werror`, testy topologii i regresja skanera). To potwierdza zachowanie kodu dla tych dwóch przypadków w teście hostowym z mockiem, nie na fizycznym sprzęcie.
+
+Workflow UEFI Stage 0 [53312711036](https://github.com/kucgrzegorzch/VGK/actions/runs/53312711036) został uruchomiony dla tego commitu i w chwili zapisu dokumentacji nadal trwał. Nie przypisuję mu wyniku końcowego ani nie uznaję jeszcze za potwierdzenie QEMU dla tego commitu.
+
+**Kontrola zgodności:** dotknięte są reguły enumeracji funkcji PCI i rozpoznawania mostków w urządzeniach wielofunkcyjnych. Nietknięte pozostają rozruch, UEFI, ABI, pamięć i stronicowanie, APIC, DMA, sterowniki, IOS, UI, identyfikacja projektu, własność oraz zasady wydań. Nie dodano zapisów konfiguracyjnych ani aktywacji urządzeń.
