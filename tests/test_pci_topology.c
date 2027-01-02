@@ -16,7 +16,7 @@ typedef struct {
     uint32_t selector;
     int critical;
     unsigned config_writes;
-    MOCK_DEVICE devices[16];
+    MOCK_DEVICE devices[300];
     size_t device_count;
     int fail_bus_read;
     uint8_t fail_bus, fail_device;
@@ -166,6 +166,25 @@ int main(void) {
     setup(&io, &m); add_bridge(&m, 0, 1, 0, 2, 2);
     r = vgk_pci_scan_topology_mech1(&io, 1, 0, 2, out, 16, &count);
     CHECK(r == VGK_PCI_SCAN_UNSUPPORTED_SEGMENT, "nonzero segment must be rejected");
+
+    /* Maximum legal traversal depth: root 0 -> ... -> bus 255. */
+    setup(&io, &m);
+    for (uint16_t bus = 0U; bus < 255U; ++bus)
+        add_bridge(&m, (uint8_t)bus, 0U, (uint8_t)bus,
+                   (uint8_t)(bus + 1U), 255U);
+    add_device(&m, 255U, 1U, 0U, 0x02U, 0U, 0U, 0U);
+    {
+        VGK_PCI_DEVICE deep_out[300];
+        r = vgk_pci_scan_topology_mech1(
+            &io, 0U, 0U, 255U, deep_out, 300U, &count);
+        CHECK(r == VGK_PCI_SCAN_OK,
+              "maximum legal bridge traversal depth must complete");
+        CHECK(count == 256U,
+              "maximum-depth traversal must inventory all bridges and endpoint");
+        CHECK(deep_out[count - 1U].bus == 255U,
+              "maximum-depth endpoint on bus 255 must be found");
+    }
+    check_clean(&m);
 
     if (failures) return 1;
     puts("OK: nested, sibling, malformed and read-failure PCI bridge topologies");
