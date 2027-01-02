@@ -136,3 +136,14 @@ Dodano testy dla interfejsu, który przyjmuje jawny numer magistrali głównej i
 Test hostowy dla commitu `556e7ac`, workflow [53312888613](https://github.com/kucgrzegorzch/VGK/actions/runs/53312888613), zakończył się **SUCCESS**. Obejmuje kompilację z ostrymi ostrzeżeniami, nowe testy topologii i regresję skanera pojedynczej magistrali. UEFI Stage 0 [53312888515](https://github.com/kucgrzegorzch/VGK/actions/runs/53312888515) podczas aktualizacji nadal wykonywał początkowe kroki instalacji narzędzi; nie ma jeszcze końcowego wyniku dla tego commitu.
 
 **Kontrola zgodności:** dotknięte są parametry jawnego punktu startu enumeracji PCI i ograniczenie zakresu magistral podrzędnych. Nietknięte pozostają UEFI/rozruch, ABI, pamięć i stronicowanie, APIC, DMA, sterowniki, IOS, UI, identyfikacja projektu, własność i zasady wydań. Brak zapisów PCI, aktywacji urządzeń, BAR sizing, MMIO i DMA.
+
+
+## Jednoczesne błędy w kilku gałęziach i kontynuacja poprawnej gałęzi
+
+Dodano test topologii, w której na magistrali głównej występują dwa niezależne błędne mostki (nieprawidłowy numer primary oraz klasa PCI-to-PCI z nieprawidłowym typem nagłówka). Jednocześnie istnieją dwie poprawne gałęzie potomne: jedna zawiera kolejny błędny mostek i czytelne urządzenie końcowe, druga jest niezależną poprawną gałęzią z własnym urządzeniem końcowym.
+
+Test wymaga wyniku `INCOMPLETE`, zachowania pełnej częściowej inwentaryzacji siedmiu odczytanych urządzeń oraz przejścia przez niezależną poprawną gałąź mimo błędów w pozostałych. Pierwsze uruchomienie ujawniło błąd w konstrukcji samego scenariusza testowego: poprawny endpoint był umieszczony za mostkiem, który celowo odrzucano, więc nie mógł być odwiedzony. Poprawiono topologię tak, aby niezależna poprawna gałąź miała własny prawidłowy mostek. Nie zmieniano algorytmu enumeracji.
+
+Test hostowy dla commitu `05a45f0` zakończył się **SUCCESS** w workflow [53313327540](https://github.com/kucgrzegorzch/VGK/actions/runs/53313327540): kompilacja z `-Werror`, test nowej topologii oraz regresja skanera pojedynczej magistrali — wszystkie kroki zakończone powodzeniem.
+
+**Kontrola zgodności:** dotknięte są wyłącznie testy zachowania częściowej inwentaryzacji i kontynuowania niezależnych gałęzi przy błędach PCI. Nietknięte pozostają rozruch i UEFI, ABI, pamięć i stronicowanie, APIC, DMA, sterowniki, IOS, UI, identyfikacja projektu, własność i zasady wydań. Nie dodano zapisów PCI ani aktywacji urządzeń. PR #110 pozostaje Draft; `main` nie zmieniono.
