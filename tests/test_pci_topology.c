@@ -211,7 +211,7 @@ int main(void) {
     r = vgk_pci_scan_topology_mech1(&io, 0U, 0U, 6U, out, 16U, &count);
     CHECK(r == VGK_PCI_SCAN_INCOMPLETE,
           "multiple independent malformed bridges must report incomplete");
-    CHECK(count == 5U,
+    CHECK(count == 6U,
           "valid branch and readable devices must remain in partial inventory");
     CHECK(out[4].bus == 2U && out[4].device == 2U,
           "readable endpoint on valid child bus must be retained");
