@@ -194,9 +194,15 @@ int main(void) {
     r = vgk_pci_scan_topology_mech1(&io, 0U, 0U, 8U, out, 16U, &count);
     CHECK(r == VGK_PCI_SCAN_INCOMPLETE,
           "all overlapping siblings must make the topology incomplete");
+    if (count != 5U) {
+        printf("DEBUG overlapping-set count=%zu\\n", count);
+        for (size_t debug_i = 0U; debug_i < count; ++debug_i)
+            printf("DEBUG entry[%zu]=%u:%u\\n", debug_i,
+                   (unsigned)out[debug_i].bus, (unsigned)out[debug_i].device);
+    }
     CHECK(count == 5U,
           "all members of an overlapping sibling set must be rejected together");
-    CHECK(out[4].bus == 8U,
+    CHECK(count > 4U && out[4].bus == 8U,
           "independent disjoint sibling must remain traversable after conflict set");
     check_clean(&m);
 
