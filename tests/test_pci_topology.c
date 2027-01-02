@@ -200,6 +200,23 @@ int main(void) {
           "valid sibling topology must still be scanned after malformed bridge");
     check_clean(&m);
 
+    /* Several independent malformed bridges must not suppress a valid branch. */
+    setup(&io, &m);
+    add_bridge(&m, 0U, 1U, 7U, 5U, 6U); /* invalid primary */
+    add_device(&m, 0U, 2U, 0U, 0x06U, 0x04U, 0x00U, 0U); /* wrong header */
+    add_bridge(&m, 0U, 3U, 0U, 2U, 3U); /* valid branch */
+    add_bridge(&m, 2U, 1U, 9U, 3U, 3U); /* invalid child primary */
+    add_device(&m, 2U, 2U, 0U, 0x02U, 0U, 0U, 0U);
+    add_device(&m, 3U, 1U, 0U, 0x02U, 0U, 0U, 0U);
+    r = vgk_pci_scan_topology_mech1(&io, 0U, 0U, 6U, out, 16U, &count);
+    CHECK(r == VGK_PCI_SCAN_INCOMPLETE,
+          "multiple independent malformed bridges must report incomplete");
+    CHECK(count == 5U,
+          "valid branch and readable devices must remain in partial inventory");
+    CHECK(out[4].bus == 2U && out[4].device == 2U,
+          "readable endpoint on valid child bus must be retained");
+    check_clean(&m);
+
     /* A lower-level bridge read failure preserves the partial inventory. */
     setup(&io, &m); add_bridge(&m, 0, 1, 0, 2, 2);
     add_bridge(&m, 2, 1, 2, 3, 3);
