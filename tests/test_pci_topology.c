@@ -105,6 +105,14 @@ int main(void) {
     CHECK(count == 4U, "both sibling buses should be scanned");
     check_clean(&m);
 
+    /* A child bridge must not claim buses outside its parent's range. */
+    setup(&io, &m); add_bridge(&m, 0, 1, 0, 2, 3);
+    add_bridge(&m, 2, 1, 2, 3, 4);
+    r = vgk_pci_scan_topology_mech1(&io, 0, 0, 5, out, 16, &count);
+    CHECK(r == VGK_PCI_SCAN_INCOMPLETE, "child range outside parent must be rejected");
+    CHECK(count == 2U, "out-of-parent child bus must not be scanned");
+    check_clean(&m);
+
     /* Sibling overlap must be rejected before the overlapping child is queued. */
     setup(&io, &m); add_bridge(&m, 0, 1, 0, 2, 4);
     add_bridge(&m, 0, 2, 0, 3, 5);
