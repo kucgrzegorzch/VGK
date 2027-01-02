@@ -17,26 +17,35 @@
 
 Kod nie wykonuje aktywacji urządzeń, zapisu do konfiguracji PCI, BAR sizing, MMIO ani DMA. Nie zmienia ścieżki startowej VGK. Nadal obowiązują ograniczenia transportu: segment 0, BSP-only, IF=0 i serializacja transakcji CF8/CFC.
 
-## Testy wykonane w CI
+## Testy hostowe wykonane w CI
 
-Dla końcowego commitu tej wersji uruchomiono workflow **VGK PCI bridge traversal tests**, run `53308521774`:
+Workflow **VGK PCI bridge traversal tests**, run [53308910856](https://github.com/kucgrzegorzch/VGK/actions/runs/53308910856), dla commitu `c5cb2d4` zakończył się SUCCESS:
 - kompilacja z `-std=c11 -O2 -Wall -Wextra -Werror` — SUCCESS;
-- test podstawowej topologii i przypadków błędów — SUCCESS;
+- testy przechodzenia przez mostki — SUCCESS;
 - regresja istniejącego skanera pojedynczej magistrali — SUCCESS.
 
-To testy hostowe z fałszywym transportem, nie test fizycznego sprzętu ani test QEMU mostków.
+Zestaw testów obejmuje obecnie:
+- mostki zagnieżdżone;
+- dwa mostki rodzeństwa z rozłącznymi zakresami;
+- nakładające się zakresy mostków rodzeństwa;
+- błędny primary, secondary równy zero i subordinate mniejszy od secondary;
+- błąd odczytu rejestru mostka na niższej magistrali;
+- urządzenie klasy bridge, które nie jest mostkiem PCI-PCI;
+- przepełnienie tablicy wyników;
+- nieobsługiwany segment;
+- cykl/ponowne odwiedzenie magistrali (dodane w commicie `45856b0`).
 
-## Brakujące testy
+Mock transportu został poprawiony tak, aby zliczał próbę zapisu do portu danych PCI (CFC). Kontrola braku zapisów ma więc rzeczywisty punkt obserwacji, a nie tylko niezmieniane pole licznika.
 
-Ta wersja nie zamyka jeszcze listy wymaganej przez kontrakt `PCI_BRIDGE_TRAVERSAL_CONTRACT.md`. Należy dodać testy:
-- mostków zagnieżdżonych i wielu mostków rodzeństwa;
-- primary niezgodnego z magistralą, secondary równego zero lub primary oraz subordinate mniejszego od secondary;
-- cyklu, ponownego odwiedzenia magistrali i nakładania zakresów rodzeństwa;
-- błędu odczytu rejestru 0x18 na różnych poziomach;
-- granic kolejki, głębokości i pełnego inwentarza;
-- urządzeń klasy bridge, które nie są mostkami PCI-PCI.
+Są to testy hostowe z fałszywym transportem. Nie są testem fizycznego sprzętu ani testem QEMU mostków.
 
-Dopiero po tych testach oraz przetestowaniu jawnej topologii mostkowej w QEMU można ocenić gotowość enumeratora.
+## Testy i ograniczenia nadal otwarte
+
+- Nowe testy hostowe nie dowodzą jeszcze poprawnej obsługi wszystkich granic kolejki i głębokości.
+- Należy dodać jednoznaczny przypadek zakresu mostka podrzędnego wychodzącego poza zakres rodzica.
+- Należy przeanalizować i przetestować graniczne topologie oraz przypadki ponownego odwiedzenia magistrali.
+- Brakuje testu QEMU z jawnie skonfigurowanym mostkiem PCI i asercjami konkretnych magistral/urządzeń. Dotychczasowy test QEMU Mechanism 1 skanuje magistralę 0 i nie stanowi dowodu przechodzenia przez mostek.
+- Pełny przebieg workflow UEFI Stage 0 dla ostatniego commitu był jeszcze w toku podczas aktualizacji tego dokumentu; nie przypisuje mu się tu wyniku końcowego.
 
 ## Kontrola zgodności
 
