@@ -165,3 +165,6 @@ Poprawiono algorytm w `src/pci_topology.c`: najpierw zbiera lokalnie poprawne za
 Pierwsze CI dla testu celowo zakończyło się niepowodzeniem i potwierdziło wadę: dwie asercje wykazały, że konfliktujący zbiór nie został odrzucony w całości, a niezależna gałąź nie została zachowana zgodnie z oczekiwaniem. Poprawka algorytmu została zapisana w commicie `1938421`. Ostateczne potwierdzenie wymaga ponownego CI dla tego commitu.
 
 **Kontrola zgodności:** dotknięte — wyłącznie logika tylko-odczytowej enumeracji mostków PCI i jej testy konfliktów zakresów. Nietknięte — rozruch i UEFI, ABI, pamięć i stronicowanie, APIC, DMA, sterowniki, IOS, UI, identyfikacja projektu, własność i zasady wydań. Nie dodano zapisów do konfiguracji PCI, aktywacji urządzeń, BAR sizing, MMIO ani DMA. Zmiana pozostaje w gałęzi PR #110; `main` nie jest modyfikowany.
+
+
+Doprecyzowano również wcześniejszy test dwóch nakładających się mostków: po zmianie polityki na odrzucanie wszystkich uczestników konfliktu urządzenie za pierwszym mostkiem nie może już być oczekiwane w inwentaryzacji. Zmieniono asercję tak, aby wymagała pominięcia obu konfliktujących gałęzi i zachowania wyłącznie niezależnej, rozłącznej gałęzi. Jest to korekta oczekiwań testu zgodna z bezpieczniejszą semantyką, a nie osłabienie kontroli.
