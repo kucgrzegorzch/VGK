@@ -175,10 +175,10 @@ int main(void) {
     r = vgk_pci_scan_topology_mech1(&io, 0U, 0U, 7U, out, 16U, &count);
     CHECK(r == VGK_PCI_SCAN_INCOMPLETE,
           "overlapping sibling must make the overall result incomplete");
-    CHECK(count == 5U,
-          "valid disjoint siblings must still be inventoried around an overlap");
-    CHECK(out[3].bus == 2U && out[4].bus == 7U,
-          "later disjoint sibling must be traversed after an overlapping range");
+    CHECK(count == 4U,
+          "both overlapping siblings must be rejected while the disjoint sibling is inventoried");
+    CHECK(out[3].bus == 7U,
+          "disjoint sibling must be traversed while both conflicting ranges are skipped");
     check_clean(&m);
 
     /* Every member of a mutually overlapping sibling set is rejected, not first-wins. */
