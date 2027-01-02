@@ -57,6 +57,12 @@ Dodano test łańcucha 255 mostków: magistrala główna 0 prowadzi kolejno prze
 
 Test hostowy dla commitu `08a8f87` zakończył się **SUCCESS** w workflow [53310844751](https://github.com/kucgrzegorzch/VGK/actions/runs/53310844751). Jest to test maksymalnej głębokości ścieżki, nie dowód zapełnienia kolejki wszystkimi 256 zadaniami jednocześnie.
 
+## Granica pojemności kolejki i szerokość magistrali
+
+Dodano test maksymalnej szerokości: magistrala główna zawiera 255 mostków PCI-PCI, rozłożonych na 32 urządzenia z obsługą funkcji wielofunkcyjnych. Każdy mostek prowadzi do innej magistrali podrzędnej (1–255), co wymusza umieszczenie wszystkich 255 zadań podrzędnych w kolejce o pojemności 256 wpisów wraz z początkowym zadaniem magistrali głównej. Test sprawdza poprawny wynik, inwentaryzację 255 mostków oraz brak zapisów konfiguracyjnych.
+
+Test dla commitu `0579d93` zakończył się **SUCCESS** w workflow [53311191670](https://github.com/kucgrzegorzch/VGK/actions/runs/53311191670). Potwierdza to obsługę pełnej kolejki z 255 zadaniami potomnymi i granicy 255 mostków na jednej magistrali. Nie jest to test jednoczesnego zapełnienia wszystkich 256 wpisów kolejki zadaniami potomnymi — jedno miejsce jest używane przez początkowe zadanie skanowania magistrali głównej.
+
 ## Testy i ograniczenia nadal otwarte
 
 - Uzupełnić analizę i testy granic kolejki oraz głębokości.
