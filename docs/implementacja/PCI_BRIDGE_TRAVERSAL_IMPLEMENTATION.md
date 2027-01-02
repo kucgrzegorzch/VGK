@@ -63,6 +63,12 @@ Dodano test maksymalnej szerokości: magistrala główna zawiera 255 mostków PC
 
 Test dla commitu `0579d93` zakończył się **SUCCESS** w workflow [53311191670](https://github.com/kucgrzegorzch/VGK/actions/runs/53311191670). Potwierdza to obsługę pełnej kolejki z 255 zadaniami potomnymi i granicy 255 mostków na jednej magistrali. Nie jest to test jednoczesnego zapełnienia wszystkich 256 wpisów kolejki zadaniami potomnymi — jedno miejsce jest używane przez początkowe zadanie skanowania magistrali głównej.
 
+## Weryfikacja typu nagłówka mostka
+
+Implementacja wymaga teraz, aby urządzenie o klasie `06/04` (PCI-to-PCI bridge) miało typ nagłówka konfiguracyjnego Type 1, po odjęciu bitu wielofunkcyjności. Niezgodny typ nagłówka powoduje wynik `INCOMPLETE` i nie powoduje dodania magistrali podrzędnej do kolejki. Testy prawidłowych mostków używają teraz nagłówka Type 1; dodano również przypadek klasy mostka z nagłówkiem Type 0, który musi zostać odrzucony.
+
+Testy hostowe dla commitu `dd79e7d` zakończyły się **SUCCESS** w workflow [53311456906](https://github.com/kucgrzegorzch/VGK/actions/runs/53311456906) oraz [53311454096](https://github.com/kucgrzegorzch/VGK/actions/runs/53311454096). Obejmują one również wcześniejsze przypadki maksymalnej głębokości i pełnej kolejki. Test QEMU i pełny workflow UEFI dla tego commitu pozostają w toku.
+
 ## Testy i ograniczenia nadal otwarte
 
 - Uzupełnić analizę i testy granic kolejki oraz głębokości.
