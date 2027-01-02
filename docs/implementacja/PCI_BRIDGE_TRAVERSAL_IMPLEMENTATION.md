@@ -39,13 +39,13 @@ Mock transportu zlicza próby zapisu do portu danych PCI (CFC), więc kontrola b
 
 ## Stan pozostałych testów CI
 
-Workflow **VGK Native UEFI Stage 0**, run [53309083582](https://github.com/kucgrzegorzch/VGK/actions/runs/53309083582), dla tego samego commitu jest nadal **IN_PROGRESS**. Kroki kompilacji, walidacji obrazu oraz wcześniejsze testy QEMU PCI Mechanism 1 zakończyły się powodzeniem; w chwili aktualizacji dokumentu trwał kontrolowany test page fault. Workflow zakończył się **SUCCESS** (run 53309083582). Potwierdza to zgodność zmian na tym commicie z pełnym zestawem kroków UEFI Stage 0; nie jest to jednak test QEMU topologii mostków.
+Workflow **VGK Native UEFI Stage 0**, run [53309083582](https://github.com/kucgrzegorzch/VGK/actions/runs/53309083582), dla commitu `68d57a0` zakończył się **SUCCESS**. Kroki kompilacji, walidacji obrazu oraz wcześniejsze testy QEMU PCI Mechanism 1 zakończyły się powodzeniem; w chwili aktualizacji dokumentu trwał kontrolowany test page fault. Workflow zakończył się **SUCCESS** (run 53309083582). Potwierdza to zgodność zmian na tym commicie z pełnym zestawem kroków UEFI Stage 0; nie jest to jednak test QEMU topologii mostków.
 
 ## Testy i ograniczenia nadal otwarte
 
-- Dodano test hostowy zakresu mostka podrzędnego wychodzącego poza zakres rodzica; wynik CI dla najnowszego commitu jest jeszcze oczekiwany.
+- Dodano test hostowy zakresu mostka podrzędnego wychodzącego poza zakres rodzica. Testy hostowe dla commitu `833ce8a` zakończyły się SUCCESS (run `53309526236`).
 - Uzupełnić analizę i testy granic kolejki oraz głębokości.
-- Przygotować test QEMU z jawnie skonfigurowanym mostkiem PCI i asercjami konkretnych magistral/urządzeń. Dotychczasowy test QEMU Mechanism 1 skanuje magistralę 0 i nie dowodzi przechodzenia przez mostki.
+- Dodano odizolowany obraz testowy i krok QEMU z jawnym urządzeniem `pcie-pci-bridge` oraz kartą `e1000` za mostkiem. Test wymaga wykrycia mostka PCI-PCI i co najmniej jednej funkcji na magistrali podrzędnej. Wynik CI dla tej nowej ścieżki jest oczekiwany; dopiero sukces potwierdzi działanie na tej topologii QEMU.
 - Po zakończeniu workflow UEFI odnotować jego końcowy wynik.
 
 ## Kontrola zgodności
