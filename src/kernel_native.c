@@ -15,6 +15,7 @@
 #include "vgk_paging_state.h"
 #include "vgk_pci_config.h"
 #include "vgk_pci_scan.h"
+#include "vgk_pci_topology.h"
 
 #define COM1_PORT 0x3F8U
 #define VGK_X86_64_LOW_CANONICAL_LIMIT (UINT64_C(1) << 47)
@@ -1255,6 +1256,56 @@ void vgk_kernel_main(const VGK_BOOT_INFO *boot_info)
             serial_write("\r\n");
         }
         serial_write("VGK: QEMU PCI MECH1 SCAN PASS\r\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+#endif
+
+#ifdef VGK_QEMU_PCI_BRIDGE_SCAN_TEST
+    {
+        VGK_PCI_CONFIG_IO pci_io;
+        VGK_PCI_DEVICE devices[256];
+        size_t device_count = 0U;
+        size_t downstream_count = 0U;
+        VGK_PCI_SCAN_RESULT scan_result;
+        int bridge_found = 0;
+
+        serial_write("VGK: QEMU PCI bridge topology scan started.\\r\\n");
+        if (vgk_pci_config_x86_initialize(&pci_io) != 0) {
+            serial_write("VGK: QEMU PCI BRIDGE INIT FAIL\\r\\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+
+        scan_result = vgk_pci_scan_topology_mech1(
+            &pci_io, 0U, 0U, 255U, devices,
+            sizeof(devices) / sizeof(devices[0]), &device_count);
+        if (scan_result != VGK_PCI_SCAN_OK || device_count == 0U) {
+            serial_write("VGK: QEMU PCI BRIDGE SCAN FAIL result=");
+            serial_write_hex((uint64_t)(int64_t)scan_result);
+            serial_write(" count=");
+            serial_write_hex((uint64_t)device_count);
+            serial_write("\\r\\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+
+        for (size_t i = 0U; i < device_count; ++i) {
+            if (devices[i].class_code == 0x06U && devices[i].subclass == 0x04U)
+                bridge_found = 1;
+            if (devices[i].bus != 0U)
+                ++downstream_count;
+        }
+        if (!bridge_found || downstream_count == 0U) {
+            serial_write("VGK: QEMU PCI BRIDGE ASSERTION FAIL bridge=");
+            serial_write_hex((uint64_t)bridge_found);
+            serial_write(" downstream=");
+            serial_write_hex((uint64_t)downstream_count);
+            serial_write("\\r\\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+
+        serial_write("VGK: QEMU PCI BRIDGE FOUND; downstream functions=");
+        serial_write_hex((uint64_t)downstream_count);
+        serial_write("\\r\\n");
+        serial_write("VGK: QEMU PCI BRIDGE TOPOLOGY PASS\\r\\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
 #endif
