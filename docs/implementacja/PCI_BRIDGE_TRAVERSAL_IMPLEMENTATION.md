@@ -37,16 +37,26 @@ Zestaw testów obejmuje:
 
 Mock transportu zlicza próby zapisu do portu danych PCI (CFC), więc kontrola braku zapisów ma rzeczywisty punkt obserwacji. Są to testy hostowe z fałszywym transportem — nie są testem fizycznego sprzętu ani testem QEMU mostków.
 
-## Stan pozostałych testów CI
+## Testy uruchomieniowe QEMU — jawna topologia mostka
 
-Workflow **VGK Native UEFI Stage 0**, run [53309083582](https://github.com/kucgrzegorzch/VGK/actions/runs/53309083582), dla commitu `68d57a0` zakończył się **SUCCESS**. Kroki kompilacji, walidacji obrazu oraz wcześniejsze testy QEMU PCI Mechanism 1 zakończyły się powodzeniem; w chwili aktualizacji dokumentu trwał kontrolowany test page fault. Workflow zakończył się **SUCCESS** (run 53309083582). Potwierdza to zgodność zmian na tym commicie z pełnym zestawem kroków UEFI Stage 0; nie jest to jednak test QEMU topologii mostków.
+Workflow **VGK Native UEFI Stage 0**, run [53310082427](https://github.com/kucgrzegorzch/VGK/actions/runs/53310082427), dla commitu `10177d5` wykonał pomyślnie następujące kroki:
+- uruchomienie jądra VGK w QEMU z OVMF — SUCCESS;
+- natywny skan magistrali 0 przez PCI Mechanism 1 — SUCCESS;
+- przejście jawnej topologii PCI z urządzeniem `pcie-pci-bridge` i kartą `e1000` podłączoną za mostkiem — SUCCESS;
+- odczyt stanu stronicowania w QEMU — SUCCESS;
+- kontrolowany page fault i double fault — SUCCESS;
+- weryfikacja odmowy uruchomienia zmodyfikowanego jądra — SUCCESS.
+
+Krok przechodzenia przez mostek sprawdzał w logu wymagany komunikat `VGK: QEMU PCI BRIDGE TOPOLOGY PASS`. Ponieważ cały krok zakończył się SUCCESS, warunek wykrycia mostka PCI-PCI i co najmniej jednej funkcji na magistrali innej niż 0 został spełniony. Jest to potwierdzenie działania na konkretnej emulowanej topologii QEMU q35 z OVMF, a nie test fizycznego komputera.
+
+W chwili aktualizacji dokumentu cały workflow UEFI nadal wykonywał dalsze, niezwiązane już bezpośrednio z mostkiem kontrole końcowe. Nie należy oznaczać całego workflow jako zakończonego, dopóki GitHub nie pokaże jego końcowego SUCCESS.
 
 ## Testy i ograniczenia nadal otwarte
 
-- Dodano test hostowy zakresu mostka podrzędnego wychodzącego poza zakres rodzica. Testy hostowe dla commitu `833ce8a` zakończyły się SUCCESS (run `53309526236`).
 - Uzupełnić analizę i testy granic kolejki oraz głębokości.
-- Dodano odizolowany obraz testowy i krok QEMU z jawnym urządzeniem `pcie-pci-bridge` oraz kartą `e1000` za mostkiem. Test wymaga wykrycia mostka PCI-PCI i co najmniej jednej funkcji na magistrali podrzędnej. Wynik CI dla tej nowej ścieżki jest oczekiwany; dopiero sukces potwierdzi działanie na tej topologii QEMU.
-- Po zakończeniu workflow UEFI odnotować jego końcowy wynik.
+- Rozszerzyć dokładne asercje topologii QEMU o dodatkowe przypadki, w tym zagnieżdżone mostki, jeśli dostępne modele QEMU pozwolą na jednoznaczną konfigurację.
+- Przeanalizować zachowanie algorytmu dla wszystkich kombinacji błędnych i częściowych zakresów magistral oraz konfliktów numeracji.
+- Przeprowadzić przyszłe testy na fizycznym sprzęcie; obecny wynik QEMU ich nie zastępuje.
 
 ## Kontrola zgodności
 
