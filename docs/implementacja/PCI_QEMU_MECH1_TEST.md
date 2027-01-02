@@ -49,3 +49,18 @@ Obszary powiązane: architektura własnego jądra x86-64, kontrolowany dostęp d
 ## Kryterium ukończenia
 
 Nie uznawać testu za zaliczony na podstawie samej kompilacji. Wymagany jest wynik QEMU CI dla dokładnego SHA, potwierdzający pełny skan magistrali 0 i komunikat PASS. W przypadku FAIL lub INCOMPLETE należy zachować log i naprawić przyczynę przed rozszerzaniem zakresu.
+
+
+## Wynik CI — 2 stycznia 2027 r.
+
+Dla dokładnego SHA `a7f170ce784a1200a5a328aa593dc0a520566b5a`:
+
+- [VGK Native UEFI Stage 0 — run 53307045779](https://github.com/kucgrzegorzch/VGK/actions/runs/53307045779): **SUCCESS**.
+- [VGK APIC MMIO integration tests — run 53307050471](https://github.com/kucgrzegorzch/VGK/actions/runs/53307050471): **SUCCESS**.
+- QEMU uruchomił testowy obraz przez UEFI/OVMF na maszynie q35.
+- Natywny odczyt Mechanism 1 i skan magistrali 0 zakończyły się komunikatem `VGK: QEMU PCI MECH1 SCAN PASS`.
+- Wykryto 7 funkcji PCI. Log zawierał m.in. host bridge `8086:29C0`, urządzenie graficzne `1234:1111`, urządzenie sieciowe `8086:10D3`, kontroler USB `1B36:000D` oraz funkcje chipsetu `8086:2918`, `8086:2922` i `8086:2930`.
+
+Wcześniejszy przebieg na SHA `21eac73be493fd13692206a6828c18eee066b004` zakończył się niepowodzeniem z powodu błędnych kontynuacji polecenia powłoki w nowym kroku QEMU (status 127). Poprawkę zapisano w kolejnych commitach. Końcowy przebieg na SHA wskazanym powyżej zakończył się sukcesem.
+
+**Granica dowodu:** wynik potwierdza rzeczywisty odczyt portów CF8/CFC na emulowanym sprzęcie QEMU q35, a nie na fizycznym komputerze. Nie potwierdza obsługi innych chipsetów, segmentów PCI, ECAM ani synchronizacji SMP.
