@@ -112,14 +112,18 @@ VGK_PCI_SCAN_RESULT vgk_pci_scan_topology_mech1(
                 incomplete = 1;
                 continue;
             }
-            for (uint16_t bus = secondary; bus <= subordinate; ++bus) {
-                if (visited[bus]) {
-                    incomplete = 1;
-                    break;
+            {
+                int revisits = 0;
+                for (uint16_t bus = secondary; bus <= subordinate; ++bus) {
+                    if (visited[bus]) {
+                        revisits = 1;
+                        break;
+                    }
                 }
-            }
-            if (incomplete && visited[secondary]) {
-                continue;
+                if (revisits) {
+                    incomplete = 1;
+                    continue;
+                }
             }
             siblings[sibling_count++] = (BUS_RANGE){secondary, subordinate};
 
