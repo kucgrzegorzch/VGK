@@ -32,6 +32,20 @@ Zmiana jest wąskim testem istniejącego, tylko-odczytowego fundamentu PCI z PR 
 
 Obszary powiązane: architektura własnego jądra x86-64, kontrolowany dostęp do urządzeń, walidacja błędów, testowanie i rozdzielenie ścieżki testowej od zwykłego uruchamiania. Obszary nietknięte: UI, właścicielstwo, bezpieczeństwo wydania, protokół startowy, firmware PCI UEFI, pamięć i sterowniki urządzeń.
 
+## Uzupełniająca kontrola pełnej listy wymagań
+
+| Zakres listy nadrzędnej | Ocena dla tej zmiany |
+|---|---|
+| Punkty 1–59 (aneks rekonstrukcyjny) | Związane technicznie pozostają zagadnienia architektury x86-64, własnego jądra, kontrolowanego dostępu do urządzeń, walidacji i testowania. Test nie zmienia treści ani statusu żadnego punktu. Numery aneksu pozostają rekonstrukcyjne. |
+| Punkty 60–61 | Nie kopiowano ani nie włączano cudzych komponentów jako nowego wymagania; nie zmieniono zasad oficjalnych wydań. |
+| Punkty 62–64 | Nie zmieniono rozruchu, integralności, podpisywania ani ochrony składników startowych. |
+| Punkt 65 | Nie zmieniono uprawnień właściciela, autoryzacji ani procedury odzyskiwania. Test nie wprowadza żadnego mechanizmu uwierzytelniania. |
+| Punkty 69–71 | Nie zmieniono tożsamości wydania, języka, historii ani oznaczeń projektu. |
+| Punkt 73 | Nie zmieniono zasad bezpiecznej aktualizacji ani cyklu wydawniczego. |
+| Punkt 2.61 | Zapis kontroli zgodności znajduje się w tym dokumencie i w opisie PR #108; wskazuje zakres dotknięty i obszary pozostające bez zmian. |
+
+**Wynik:** zmiana wpływa wyłącznie na dodatkowy obraz testowy, wykonanie testu PCI w QEMU, log diagnostyczny i CI. Nie ustanawia nowego wymagania systemowego i nie zatwierdza żadnego pakietu wymagań.
+
 ## Kryterium ukończenia
 
 Nie uznawać testu za zaliczony na podstawie samej kompilacji. Wymagany jest wynik QEMU CI dla dokładnego SHA, potwierdzający pełny skan magistrali 0 i komunikat PASS. W przypadku FAIL lub INCOMPLETE należy zachować log i naprawić przyczynę przed rozszerzaniem zakresu.
