@@ -154,3 +154,14 @@ Test hostowy dla commitu `05a45f0` zakończył się **SUCCESS** w workflow [5331
 Dodano dodatkowy przypadek: pierwszy mostek deklaruje zakres 2–4, drugi zakres 4–6 (konflikt na magistrali granicznej), a trzeci niezależny mostek deklaruje rozłączny zakres 7–7. Oczekiwane zachowanie to wynik ogólny `INCOMPLETE`, odrzucenie mostka z nakładającym się zakresem oraz dalsze przejście przez trzeci, prawidłowy mostek. Test wymaga dokładnej liczby pięciu wpisów i obecności urządzeń końcowych na magistralach 2 i 7. Sprawdza też, że nie wystąpiły zapisy do danych konfiguracyjnych i wszystkie transakcje zostały zamknięte.
 
 Zmiana dotyczy wyłącznie testu; nie zmieniono algorytmu enumeracji. Kontrola zgodności: dotknięte — walidacja konfliktów zakresów rodzeństwa i zachowanie niezależnych gałęzi PCI. Nietknięte — rozruch/UEFI, ABI, pamięć i stronicowanie, APIC, DMA, sterowniki, IOS, UI, identyfikacja projektu, własność i zasady wydań. Brak zapisów PCI i aktywacji urządzeń. Wynik CI zostanie odnotowany po zakończeniu workflow dla commitu testowego.
+
+
+## Konflikt trzech zakresów rodzeństwa — poprawka niezależna od kolejności
+
+Nowy test z trzema zakresami 2–4, 4–6 i 5–7 oraz niezależnym zakresem 8–8 ujawnił rzeczywisty błąd w pierwszej implementacji: algorytm odrzucał późniejszy konfliktujący mostek, ale pozostawiał pierwszy jako zwycięzcę. Przy trzech nakładających się zakresach mogło to prowadzić do skanowania magistrali, której własność była niejednoznaczna.
+
+Poprawiono algorytm w `src/pci_topology.c`: najpierw zbiera lokalnie poprawne zakresy wszystkich mostków rodzeństwa, następnie porównuje je parami i oznacza obie strony każdego konfliktu. Dopiero po tej analizie dodaje do kolejki mostki, których zakresy nie nakładają się na żaden inny zakres rodzeństwa. Dzięki temu wynik nie zależy od kolejności wykrycia mostków, a niezależna magistrala 8 pozostaje dostępna do skanowania.
+
+Pierwsze CI dla testu celowo zakończyło się niepowodzeniem i potwierdziło wadę: dwie asercje wykazały, że konfliktujący zbiór nie został odrzucony w całości, a niezależna gałąź nie została zachowana zgodnie z oczekiwaniem. Poprawka algorytmu została zapisana w commicie `1938421`. Ostateczne potwierdzenie wymaga ponownego CI dla tego commitu.
+
+**Kontrola zgodności:** dotknięte — wyłącznie logika tylko-odczytowej enumeracji mostków PCI i jej testy konfliktów zakresów. Nietknięte — rozruch i UEFI, ABI, pamięć i stronicowanie, APIC, DMA, sterowniki, IOS, UI, identyfikacja projektu, własność i zasady wydań. Nie dodano zapisów do konfiguracji PCI, aktywacji urządzeń, BAR sizing, MMIO ani DMA. Zmiana pozostaje w gałęzi PR #110; `main` nie jest modyfikowany.
