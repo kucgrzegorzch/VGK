@@ -42,7 +42,10 @@ static void end(void *p, uintptr_t s) {
     MOCK *m = p; if (s != 0x71U) ++failures; m->critical = 0;
 }
 static int write_port(void *p, uint16_t port, uint32_t v) {
-    MOCK *m = p; if (!m->critical || port != 0xCF8U) return -1;
+    MOCK *m = p;
+    if (!m->critical) return -1;
+    if (port == 0xCFCU) { ++m->config_writes; return 0; }
+    if (port != 0xCF8U) return -1;
     m->selector = v; return 0;
 }
 static int read_port(void *p, uint16_t port, uint32_t *v) {
@@ -108,6 +111,15 @@ int main(void) {
     r = vgk_pci_scan_topology_mech1(&io, 0, 0, 5, out, 16, &count);
     CHECK(r == VGK_PCI_SCAN_INCOMPLETE, "overlapping sibling ranges must be incomplete");
     CHECK(count == 2U, "overlapping child must not be scanned");
+    check_clean(&m);
+
+    /* A nested bridge that points back to an already visited bus is rejected. */
+    setup(&io, &m); add_bridge(&m, 0, 1, 0, 2, 4);
+    add_bridge(&m, 2, 1, 2, 3, 4);
+    add_bridge(&m, 3, 1, 3, 2, 4);
+    r = vgk_pci_scan_topology_mech1(&io, 0, 0, 4, out, 16, &count);
+    CHECK(r == VGK_PCI_SCAN_INCOMPLETE, "bridge cycle must be rejected");
+    CHECK(count == 3U, "cyclic child bus must not be scanned again");
     check_clean(&m);
 
     /* Incorrect primary bus number. */
