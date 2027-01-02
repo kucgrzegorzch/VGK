@@ -130,6 +130,25 @@ int main(void) {
     CHECK(count == 4U, "both sibling buses should be scanned");
     check_clean(&m);
 
+    /* The caller may explicitly choose a nonzero root bus and bounded root range. */
+    setup(&io, &m);
+    add_bridge(&m, 10U, 1U, 10U, 11U, 12U);
+    add_device(&m, 11U, 1U, 0U, 0x02U, 0U, 0U, 0U);
+    r = vgk_pci_scan_topology_mech1(&io, 0U, 10U, 12U, out, 16U, &count);
+    CHECK(r == VGK_PCI_SCAN_OK && count == 2U,
+          "nonzero root bus with bounded subordinate range must scan");
+    CHECK(out[0].bus == 10U && out[1].bus == 11U,
+          "nonzero root bus topology inventory must retain exact bus numbers");
+    check_clean(&m);
+
+    /* A bridge range beyond the explicit root subordinate limit is rejected. */
+    setup(&io, &m);
+    add_bridge(&m, 10U, 1U, 10U, 11U, 13U);
+    r = vgk_pci_scan_topology_mech1(&io, 0U, 10U, 12U, out, 16U, &count);
+    CHECK(r == VGK_PCI_SCAN_INCOMPLETE && count == 1U,
+          "bridge range beyond root subordinate limit must be rejected");
+    check_clean(&m);
+
     /* A child bridge must not claim buses outside its parent's range. */
     setup(&io, &m); add_bridge(&m, 0, 1, 0, 2, 3);
     add_bridge(&m, 2, 1, 2, 3, 4);
