@@ -211,6 +211,9 @@ int main(void) {
     r = vgk_pci_scan_topology_mech1(&io, 0U, 0U, 6U, out, 16U, &count);
     CHECK(r == VGK_PCI_SCAN_INCOMPLETE,
           "multiple independent malformed bridges must report incomplete");
+    printf("DEBUG multiple-error count=%zu\\n", count);
+    for (size_t debug_i = 0U; debug_i < count; ++debug_i)
+        printf("DEBUG device[%zu]=%u:%u:%u\\n", debug_i, out[debug_i].bus, out[debug_i].device, out[debug_i].function);
     CHECK(count == 6U,
           "valid branch and readable devices must remain in partial inventory");
     CHECK(out[4].bus == 2U && out[4].device == 2U,
