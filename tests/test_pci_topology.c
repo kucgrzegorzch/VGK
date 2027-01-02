@@ -215,6 +215,6 @@ int main(void) {
     check_clean(&m);
 
     if (failures) return 1;
-    puts("OK: nested, sibling, malformed, read-failure and maximum-depth PCI bridge topologies");
+    puts("OK: nested, sibling, malformed, read-failure, maximum-depth and full-queue PCI bridge topologies");
     return 0;
 }
