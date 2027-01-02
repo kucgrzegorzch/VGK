@@ -1,0 +1,28 @@
+name: VGK PCI bridge traversal tests
+
+on:
+  push:
+    branches:
+      - "feature/pci-bridge-readonly-enumeration"
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  pci-bridge-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Compile bridge traversal tests with strict warnings
+        run: |
+          gcc -std=c11 -O2 -Wall -Wextra -Werror -Iinclude \
+            src/pci.c src/pci_config.c src/pci_scan.c src/pci_topology.c \
+            tests/test_pci_topology.c -o /tmp/test_pci_topology
+      - name: Run read-only bridge traversal tests
+        run: /tmp/test_pci_topology
+      - name: Run existing PCI bus scan regression tests
+        run: |
+          gcc -std=c11 -O2 -Wall -Wextra -Werror -Iinclude \
+            src/pci.c src/pci_config.c src/pci_scan.c tests/test_pci_scan.c \
+            -o /tmp/test_pci_scan
+          /tmp/test_pci_scan
